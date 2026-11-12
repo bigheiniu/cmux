@@ -10,6 +10,8 @@
 //! windows. A process that runs in every window wakes on a loop. On macOS a failure
 //! names the loop: `sample` of the busiest process, the top of its call graph.
 #![cfg(unix)]
+// PROBE 3, never merges: what probe 2 used and this one does not stays in the file.
+#![allow(dead_code)]
 
 #[path = "support/daemon_env.rs"]
 mod daemon_env;
@@ -32,8 +34,10 @@ const IDLE_CHILD_SECS: &str = "3";
 /// After the last turn: the harnesses hibernate, one-shot work (saves, the chat scan) ends.
 const SETTLE: Duration = Duration::from_secs(15);
 /// Quiet window over which wakeups are counted, and how many (the median is judged).
-const WINDOW: Duration = Duration::from_secs(10);
-const WINDOWS: u32 = 8;
+const WINDOW: Duration = Duration::from_secs(2);
+const WINDOWS: usize = 50;
+/// PROBE 3: a 2 s window with this many daemon switches or more holds a wake.
+const WAKE_SWITCHES: u64 = 4;
 /// Context switches allowed per process in its median window: a 1 Hz wake gives 10.
 const MAX_SWITCHES_PER_WINDOW: u64 = 5;
 /// CPU allowed per process in its median window: 0.5 % of one core.
@@ -418,12 +422,17 @@ impl Drop for Daemon {
 /// PROBE: the daemon's log lines, each with the time the test read it.
 type Log = std::sync::Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>;
 
-fn start(scratch: &Path, home: &Path, checkpoint_ms: Option<&str>) -> (Daemon, PathBuf, Log) {
+fn start(
+    scratch: &Path,
+    home: &Path,
+    checkpoint_ms: Option<&str>,
+) -> (Daemon, PathBuf, Log, std::time::Instant) {
     let socket = scratch.join("s.sock");
     let mut command = daemon_env::command(scratch, daemon_env::Agents::StandIn, &[]);
     if let Some(ms) = checkpoint_ms {
         command.env("ACPMUX_TEST_JOURNAL_CHECKPOINT_MS", ms);
     }
+    let born = std::time::Instant::now();
     let mut child = command
         .args(["daemon", "run", "--ready-fd", "1", "--log", "trace"])
         .env("ACPMUX_HOME", home)
@@ -450,21 +459,65 @@ fn start(scratch: &Path, home: &Path, checkpoint_ms: Option<&str>) -> (Daemon, P
             keep.lock().unwrap().push((std::time::Instant::now(), line));
         }
     });
-    (Daemon(child), socket, log)
+    (Daemon(child), socket, log, born)
+}
+
+/// PROBE 3: `sample` of `pid` at 1 ms for 6 s (macOS): the call graph and the top of stack.
+fn sample_6s(pid: u32, scratch: &Path) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let file = scratch.join(format!("sample3-{pid}.txt"));
+        let status = std::process::Command::new("/usr/bin/sample")
+            .args([&pid.to_string(), "6", "1", "-mayDie", "-file"])
+            .arg(&file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let after = text.split("Call graph:").nth(1).unwrap_or("");
+        let graph = after.split("Total number in stack").next().unwrap_or("");
+        let tops = after.split("Sort by top of stack").nth(1).unwrap_or("");
+        let tops = tops.split("Binary Images:").next().unwrap_or("");
+        let cut = |line: &str| line.chars().take(200).collect::<String>();
+        let graph: Vec<String> = graph.lines().take(600).map(cut).collect();
+        let tops: Vec<String> = tops.lines().take(40).map(cut).collect();
+        format!(
+            "sample status {status:?}, {} bytes\ncall graph:\n{}\ntop of stack:\n{}",
+            text.len(),
+            graph.join("\n"),
+            tops.join("\n")
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, scratch);
+        "no sample on this OS".to_owned()
+    }
 }
 
 #[test]
 fn acpmux_daemon_with_finished_chats_has_no_periodic_wakeups() {
-    probe(None);
+    probe("chats", None, CHATS);
 }
 
 /// PROBE: the journal checkpoint comes 1 s after a change, so it is over before the windows.
 #[test]
 fn acpmux_daemon_with_finished_chats_has_no_periodic_wakeups_with_an_early_checkpoint() {
-    probe(Some("1000"));
+    probe("early-checkpoint", Some("1000"), CHATS);
 }
 
-fn probe(checkpoint_ms: Option<&str>) {
+/// PROBE 3: the daemon with the app's two watch streams and NO chat, the same windows.
+#[test]
+fn acpmux_daemon_with_finished_chats_has_no_periodic_wakeups_with_no_chat() {
+    probe("no-chat", None, 0);
+}
+
+/// PROBE 3: windows of 2 s for 100 s that start when the last chat's turn ended (no settle time
+/// apart), each line with the time since the daemon's start and since the chats' end. After 60 s
+/// the wakes of 20 s to 60 s predict the next one (30 s later), and `sample` runs on the daemon
+/// for 6 s from 2 s before it.
+fn probe(arm: &str, checkpoint_ms: Option<&str>, chats: usize) {
+    use std::time::Instant;
     let scratch = std::env::temp_dir().join(format!(
         "amx-idlechat-{}-{}",
         std::process::id(),
@@ -481,7 +534,7 @@ fn probe(checkpoint_ms: Option<&str>) {
         "defaultHarness": "fake", "permissionPolicy": "approve-all"
     });
     fs::write(home.join("config.json"), config.to_string()).unwrap();
-    let (daemon, socket, log) = start(&scratch, &home, checkpoint_ms);
+    let (daemon, socket, log, born) = start(&scratch, &home, checkpoint_ms);
     let pid = daemon.0.id();
 
     // The app's own connection: the session watch and the chat list watch.
@@ -491,7 +544,7 @@ fn probe(checkpoint_ms: Option<&str>) {
     app.call("_acpmux/chats_watch", json!({"enabled": true}));
     let mut streams = vec![app.drain()];
     // Each chat: made, answered once, then attached as an open chat on screen.
-    for i in 0..CHATS {
+    for i in 0..chats {
         let mut rpc = Rpc::connect(&socket);
         rpc.call("initialize", json!({"protocolVersion": 1}));
         let made = rpc.call("session/new", json!({"cwd": work, "mcpServers": []}));
@@ -508,103 +561,126 @@ fn probe(checkpoint_ms: Option<&str>) {
         );
         streams.push(rpc.drain());
     }
-    let settle = std::time::Instant::now();
-    std::thread::sleep(SETTLE);
-
+    let chats_end = Instant::now();
     let procs = processes(pid, &home);
-    let mut edges = vec![std::time::Instant::now()];
+    let me = procs.iter().position(|(p, _)| *p == pid).expect("the daemon is in the table");
+    println!(
+        "PROBE3 {arm}: checkpoint_ms {checkpoint_ms:?}, {chats} chats, daemon pid {pid}, {} \
+         processes; windows start daemon+{:.1}s chats+{:.1}s",
+        procs.len(),
+        born.elapsed().as_secs_f64(),
+        chats_end.elapsed().as_secs_f64()
+    );
+    let first = Instant::now();
+    let mut edges = vec![first];
     let mut marks = vec![procs.iter().map(|(p, _)| usage(*p)).collect::<Vec<_>>()];
     let mut daemon_threads = vec![threads(pid)];
-    for _ in 0..WINDOWS {
-        std::thread::sleep(WINDOW);
+    let mut wakes: Vec<Duration> = Vec::new();
+    let mut sampler: Option<(Duration, std::thread::JoinHandle<String>)> = None;
+    for n in 0..WINDOWS {
+        let due = first + WINDOW * u32::try_from(n + 1).unwrap();
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
         marks.push(procs.iter().map(|(p, _)| usage(*p)).collect());
         daemon_threads.push(threads(pid));
-        edges.push(std::time::Instant::now());
+        edges.push(Instant::now());
+        let (cpu, switches) = match (marks[n][me], marks[n + 1][me]) {
+            (Some(a), Some(b)) => {
+                (b.cpu.saturating_sub(a.cpu), b.switches.saturating_sub(a.switches))
+            }
+            _ => (Duration::ZERO, u64::MAX),
+        };
+        let before: std::collections::HashMap<u64, Duration> =
+            daemon_threads[n].iter().map(|(h, _, t)| (*h, *t)).collect();
+        let mut ran = Vec::new();
+        for (handle, name, time) in &daemon_threads[n + 1] {
+            match before.get(handle) {
+                Some(was) if time > was => {
+                    ran.push(format!("{name}#{handle:x} +{:?}", *time - *was))
+                }
+                Some(_) => {}
+                None => ran.push(format!("NEW {name}#{handle:x} {time:?}")),
+            }
+        }
+        let gone = daemon_threads[n]
+            .iter()
+            .filter(|(h, _, _)| !daemon_threads[n + 1].iter().any(|(k, _, _)| k == h))
+            .count();
+        let from = edges[n] - first;
+        let sampled = sampler
+            .as_ref()
+            .is_some_and(|(at, _)| from + WINDOW > *at && from < *at + Duration::from_secs(9));
+        println!(
+            "PROBE3 {arm} w{:02} from win+{:.1}s daemon+{:.1}s chats+{:.1}s: sw={switches} \
+             cpu={cpu:?}{} threads={} ran=[{}] ended={gone}",
+            n + 1,
+            from.as_secs_f64(),
+            (edges[n] - born).as_secs_f64(),
+            (edges[n] - chats_end).as_secs_f64(),
+            if sampled { " SAMPLE-RUNS" } else { "" },
+            daemon_threads[n + 1].len(),
+            ran.join(", ")
+        );
+        if switches >= WAKE_SWITCHES && switches != u64::MAX {
+            wakes.push(from);
+        }
+        if n + 1 == 30 {
+            // The wakes of 20 s to 60 s, each 30 s later; the first that leaves time to start.
+            let predicted = wakes
+                .iter()
+                .filter(|at| **at >= Duration::from_secs(20))
+                .map(|at| *at + Duration::from_secs(30))
+                .find(|at| *at >= Duration::from_secs(64) && *at <= Duration::from_secs(90));
+            let at = predicted.map_or(Duration::from_secs(66), |p| p - Duration::from_secs(2));
+            println!(
+                "PROBE3 {arm} sample plan: wake windows so far (win+s) {:?}; predicted wake \
+                 {predicted:?}; sample of pid {pid} for 6 s at 1 ms from win+{:.1}s",
+                wakes.iter().map(Duration::as_secs_f64).collect::<Vec<_>>(),
+                at.as_secs_f64()
+            );
+            let (start, dir) = (first + at, scratch.clone());
+            sampler = Some((
+                at,
+                std::thread::spawn(move || {
+                    std::thread::sleep(start.saturating_duration_since(Instant::now()));
+                    sample_6s(pid, &dir)
+                }),
+            ));
+        }
     }
-    // PROBE: every process's windows, and the daemon's log lines by window.
-    let mut probe = Vec::new();
     for (at, (p, name)) in procs.iter().enumerate() {
         let windows: Vec<String> = marks
             .windows(2)
             .map(|pair| match (pair[0][at], pair[1][at]) {
-                (Some(a), Some(b)) => format!(
-                    "{:?}/{}",
-                    b.cpu.saturating_sub(a.cpu),
-                    b.switches.saturating_sub(a.switches)
-                ),
+                (Some(a), Some(b)) => b.switches.saturating_sub(a.switches).to_string(),
                 _ => "gone".to_owned(),
             })
             .collect();
-        probe.push(format!("PROBE process {name} (pid {p}) cpu/switches: {}", windows.join(" | ")));
+        println!("PROBE3 {arm} process {name} (pid {p}) switches: {}", windows.join(" "));
     }
     {
         let log = log.lock().unwrap();
-        probe.push(format!("PROBE log lines in all: {}", log.len()));
-        let cut = |line: &str| line.chars().take(400).collect::<String>();
-        for (at, line) in log.iter().filter(|(at, _)| *at >= settle && *at < edges[0]) {
-            probe.push(format!(
-                "PROBE settle +{:.3}s: {}",
-                (*at - settle).as_secs_f64(),
-                cut(line)
-            ));
-        }
-        for (n, pair) in edges.windows(2).enumerate() {
-            for (at, line) in log.iter().filter(|(at, _)| *at >= pair[0] && *at < pair[1]) {
-                probe.push(format!(
-                    "PROBE window {} +{:.3}s (settle +{:.3}s): {}",
-                    n + 1,
-                    (*at - pair[0]).as_secs_f64(),
-                    (*at - settle).as_secs_f64(),
-                    cut(line)
-                ));
-            }
+        let after: Vec<_> = log.iter().filter(|(at, _)| *at >= chats_end).collect();
+        println!(
+            "PROBE3 {arm} log lines: {} in all, {} after the chats' end",
+            log.len(),
+            after.len()
+        );
+        for (at, line) in after.iter().take(80) {
+            println!(
+                "PROBE3 {arm} log daemon+{:.3}s chats+{:.3}s win+{:.3}s: {}",
+                (*at - born).as_secs_f64(),
+                (*at - chats_end).as_secs_f64(),
+                at.saturating_duration_since(first).as_secs_f64(),
+                line.chars().take(300).collect::<String>()
+            );
         }
     }
-    let probe = probe.join("\n");
-    // Before the sample: a run that passes its time limit still shows these lines.
-    println!("checkpoint_ms {checkpoint_ms:?}\n{}\n{probe}", thread_report(&daemon_threads));
-    let mut report = Vec::new();
-    let mut busiest: Option<(u32, Duration)> = None;
-    for (at, (p, name)) in procs.iter().enumerate() {
-        let windows: Vec<Usage> = marks
-            .windows(2)
-            .filter_map(|pair| {
-                let (a, b) = (pair[0][at]?, pair[1][at]?);
-                Some(Usage {
-                    cpu: b.cpu.saturating_sub(a.cpu),
-                    switches: b.switches.saturating_sub(a.switches),
-                })
-            })
-            .collect();
-        if windows.is_empty() {
-            continue;
-        }
-        let mut cpu: Vec<Duration> = windows.iter().map(|w| w.cpu).collect();
-        let mut switches: Vec<u64> = windows.iter().map(|w| w.switches).collect();
-        cpu.sort_unstable();
-        switches.sort_unstable();
-        let (cpu, switches) = (cpu[cpu.len() / 2], switches[switches.len() / 2]);
-        if cpu > MAX_CPU_PER_WINDOW || switches > MAX_SWITCHES_PER_WINDOW {
-            report.push(format!("{name} (pid {p}): median {cpu:?} CPU, {switches} switches per {WINDOW:?}: {windows:?}"));
-            if busiest.is_none_or(|(_, top)| cpu > top) {
-                busiest = Some((*p, cpu));
-            }
-        }
+    if let Some((at, handle)) = sampler {
+        let text = handle.join().unwrap_or_else(|_| "the sample thread panicked".to_owned());
+        println!("PROBE3 {arm} sample from win+{:.1}s:\n{text}", at.as_secs_f64());
     }
-    let sampled = busiest.map(|(p, _)| sample_of(p, &scratch)).unwrap_or_default();
-    let ran = thread_report(&daemon_threads);
-    let periodic = every_window(&daemon_threads);
-    if !periodic.is_empty() {
-        report.push(format!("daemon: {}", periodic.join("; ")));
-    }
-    println!("daemon threads that ran, per {WINDOW:?} window:\n{ran}");
     drop(streams);
     drop(daemon);
     let _ = fs::remove_dir_all(&scratch);
-    panic!(
-        "PROBE, never merges, checkpoint_ms {checkpoint_ms:?} ({} processes measured):\n{}\n\
-         daemon threads that ran, per {WINDOW:?} window:\n{ran}\n{probe}\n{sampled}",
-        procs.len(),
-        report.join("\n")
-    );
+    panic!("PROBE 3, never merges: arm {arm} ended; read the PROBE3 lines above");
 }
