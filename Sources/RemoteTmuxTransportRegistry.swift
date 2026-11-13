@@ -412,19 +412,30 @@ struct CmuxRemoteTmuxBrokerDefinition: Codable, Hashable, Sendable {
 /// The `remoteTmux` section of the config file.
 struct CmuxRemoteTmuxConfigDefinition: Codable, Hashable, Sendable {
     var brokers: [String: CmuxRemoteTmuxBrokerDefinition]
+    /// Host destination -> path of a session-group rules file on that host
+    /// (see ``RemoteTmuxSessionGroupRules``).
+    var sessionGroups: [String: String]
 
     private enum CodingKeys: String, CodingKey {
         case brokers
+        case sessionGroups
     }
 
-    init(brokers: [String: CmuxRemoteTmuxBrokerDefinition] = [:]) {
+    init(
+        brokers: [String: CmuxRemoteTmuxBrokerDefinition] = [:],
+        sessionGroups: [String: String] = [:]
+    ) {
         self.brokers = brokers
+        self.sessionGroups = sessionGroups
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         brokers = try container.decodeIfPresent(
             [String: CmuxRemoteTmuxBrokerDefinition].self, forKey: .brokers
+        ) ?? [:]
+        sessionGroups = try container.decodeIfPresent(
+            [String: String].self, forKey: .sessionGroups
         ) ?? [:]
     }
 }

@@ -27,6 +27,7 @@ extension RemoteTmuxController {
         workspaceName: String? = nil,
         sessionName: String? = nil
     ) async throws -> RemoteTmuxAttachOutcome {
+        await loadSessionGroupRules(host: host)
         // Multiplexer mode: mirror the host's sessions over ONE shared `-CC` view
         // stream. Hosts limited to a single concurrent connection can't run the
         // per-session attach burst below — the first attach occupies the only

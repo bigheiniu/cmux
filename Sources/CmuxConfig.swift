@@ -2380,6 +2380,7 @@ final class CmuxConfigStore: ObservableObject {
         RemoteTmuxBrokerSnapshot.shared.update(
             registry: remoteTmuxBrokers, rejections: remoteTmuxBrokerRejections
         )
+        RemoteTmuxSessionGroupConfigSnapshot.shared.update(remoteTmuxDefinition?.sessionGroups ?? [:])
         agentChat = CmuxAgentChatConfiguration.resolved(
             local: localConfig?.agentChat, global: globalConfig?.agentChat,
             localSourcePath: localConfig?.agentChat == nil ? nil : localPath, globalSourcePath: globalConfig?.agentChat == nil ? nil : globalConfigPath

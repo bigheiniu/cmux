@@ -407,6 +407,9 @@ final class RemoteTmuxController {
 
     /// In-flight attach guards and kill-on-close markers for remote tmux mirrors.
     let windowRegistry = RemoteTmuxWindowRegistry()
+    /// Session-group rules fetched from each host on attach, keyed by
+    /// ``RemoteTmuxHost/connectionHash``; see ``RemoteTmuxSessionGroupRules``.
+    var sessionGroupRulesByHost: [String: RemoteTmuxSessionGroupRules] = [:]
 
     /// The subset of `sessions` not yet mirrored for `host`: stable tmux ids beat
     /// mutable names so bulk discovery can't duplicate mid-rename (#7362, #7365).
@@ -555,6 +558,7 @@ final class RemoteTmuxController {
             )
         }
         insertSessionMirror(mirror, forKey: key)
+        assignSessionGroup(workspaceId: workspace.id, host: host, sessionName: sessionName, in: tabManager)
         return mirror
     }
 
