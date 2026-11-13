@@ -1,4 +1,5 @@
 import CmuxMobileChief
+import Darwin
 import Foundation
 import Testing
 
@@ -78,6 +79,34 @@ extension InstantPerfTests {
             try await Task.sleep(for: .milliseconds(50)) // test: lets the background load start before timing
             let runs = try await window(size)
             return (runs, await load.stop())
+        }
+
+        /// The process's physical footprint, in MB (what the system charges the app for memory).
+        static func footprintMB() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+        }
+
+        /// Whole-list reads in a row on one task, as a loader (or a feed that reads again before
+        /// its task ends) does, leave nothing behind: each row's autoreleased objects go with its
+        /// row. Without a pool per row a 5,000-row read left about 10 MB until the task ended, the
+        /// loaders' footprint climbed by hundreds of MB, and freeing it all at once when they
+        /// stopped slowed the next first screens to 2x for a second (base: home_list_first_screen
+        /// read god 5.41 ms vs small 2.82 ms right after this suite's loads).
+        @Test("a whole-list read leaves no autoreleased rows behind")
+        func wholeListLeavesNothing() throws {
+            let wire = HomeInboxFixture.wire(.god)
+            _ = try MacHomeReply(line: wire)
+            let before = Self.footprintMB()
+            for _ in 0..<5 { _ = try MacHomeReply(line: wire) }
+            let grown = Self.footprintMB() - before
+            #expect(grown < 20, "five whole-list reads on one task grew the footprint by \(String(format: "%.0f", grown)) MB")
         }
 
         @Test("home_list_first_screen_under_load")
