@@ -1,5 +1,9 @@
 # cmux-next sidebar: owner note
 
+- 2026-11-12: no "Workspaces" heading over the one list by default. Lawrence, verbatim: "get rid of workspaces label
+  in sidebar". `sidebar.listHeading` defaults to off: the list starts with its first row, one row spacing under the
+  pins, with no gap where the heading was. The heading stays a Debug tunable. Regression:
+  `SidebarUniformRowSpacingTests.theDefaultListStartsWithItsFirstRowAndNoWorkspacesHeading`.
 - 2026-11-11: Home, the pinned rows and the "Workspaces" heading keep one row pitch at every density. Lawrence
   (8:04 PM screenshot of Home, six pins and the heading), verbatim: "spacing here is not consistent anymore either".
   A list block's rows stacked edge to edge while the list keeps its `space1` row gap, so pins stepped 2 pt tighter than
@@ -49,7 +53,8 @@
   pressed fills are Codex's 5/8/12% dark and 4/6/10% light (`ThemeTokens`). Two take back earlier calls and each has a
   Debug toggle: a dim layer over the sidebar (`sidebar.surfaceDim.dark`, `.light`; off since 2026-11-11, see below;
   Lawrence 2026-10-19 had one surface; skipped under `appearance.surfaces.sidebar` or a separate chrome shade) and a quiet "Workspaces" heading over
-  the one list (`sidebar.listHeading`; cx-mdo0 had none). What paints the sidebar's own color (badge cutout rings, the
+  the one list (`sidebar.listHeading`; cx-mdo0 had none; off by default since 2026-11-12, Lawrence: "get rid of
+  workspaces label in sidebar"). What paints the sidebar's own color (badge cutout rings, the
   Needs-You tray backing, favicon grounds) reads `SidebarStyle.ground`, the background under the dim. The softer fills
   also move every theme's secondary and tertiary inks (theme-ink-vectors.json regenerated). Regression:
   `SidebarCodexMatchTests`.

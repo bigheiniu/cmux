@@ -34,11 +34,17 @@ import Testing
         design.sidebarSections.density = c.density
         design.sidebarSections.minimalMode = .off
         design.sidebarSections.textSize = .standard
+        // The heading is off by default since 2026-11-12; this suite measures it when it is on.
+        TunableStore.shared.register(SidebarTunables.all)
+        TunableStore.shared.activate(file: nil)
+        let before = TunableStore.shared.override(SidebarTunables.listHeading.key)
+        TunableStore.shared.set(SidebarTunables.listHeading.key, .bool(true))
+        defer { TunableStore.shared.set(SidebarTunables.listHeading.key, before) }
         try body()
     }
 
     /// The sidebar document's top: the top block (Home), the Pinned block (three text-only pinned workspaces), then one
-    /// computer's list, headed "Workspaces".
+    /// computer's list, headed "Workspaces" (`sidebar.listHeading` on).
     static func list() -> (SidebarListView, NSWindow) {
         _ = NSApplication.shared
         let top = LayoutSection(id: SidebarLayoutDocument.topSectionID, region: .top, look: .builtIn, arrangement: .list, items: [home])

@@ -260,7 +260,7 @@ struct SidebarUniformRowSpacingTests {
         #expect(spacing > 0)
         let lastPin = h.inList(try h.pinnedRow(Self.pins[1]))
         let header = try #require(h.list.displayed.row(for: .group(Self.group)), "no group header")
-        // The row under the pins: the list's "Workspaces" heading, on by default since #39984 (`sidebar.listHeading`,
+        // The row under the pins: the list's "Workspaces" heading when `sidebar.listHeading` is on (off by default,
         // https://github.com/manaflow-ai/cmux/issues/39956), else the group's header. Each gap is the row spacing.
         let heading = h.list.displayed.row(for: .listHeader(.workspaces))
         let underPins = heading?.y ?? header.y
@@ -281,6 +281,11 @@ struct SidebarUniformRowSpacingTests {
         let (saved, savedMotion) = (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride)
         (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride) = (density, true)
         defer { (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride) = (saved, savedMotion) }
+        TunableStore.shared.register(SidebarTunables.all)
+        TunableStore.shared.activate(file: nil)
+        let before = TunableStore.shared.override(SidebarTunables.listHeading.key)
+        TunableStore.shared.set(SidebarTunables.listHeading.key, nil)
+        defer { TunableStore.shared.set(SidebarTunables.listHeading.key, before) }
         let h = Harness()
         defer { h.window.close() }
         #expect(h.list.displayed.row(for: .listHeader(.workspaces)) == nil, "the list draws a Workspaces heading")
