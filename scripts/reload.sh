@@ -1380,7 +1380,8 @@ fi
 # A tagged launch is a dogfood surface, so it must have an explicit identity
 # before the app is started.  Keeping this gate here covers agents that call
 # reload.sh directly instead of the higher-level dev-setup wrapper.
-if [[ "$LAUNCH" -eq 1 && -n "$TAG" && -z "$AUTH_PROFILE" ]]; then
+# CMUX_DEV_SKIP_AUTH=1 launches signed out (no cmux Cloud account needed).
+if [[ "$LAUNCH" -eq 1 && -n "$TAG" && -z "$AUTH_PROFILE" && "${CMUX_DEV_SKIP_AUTH:-}" != "1" ]]; then
   AUTH_PROFILE="personal"
   if [[ -z "$AUTH_CREDENTIALS_FILE" ]]; then
     for candidate in "${HOME:-}/.secrets/cmuxterm-dev.env" "${HOME:-}/.secrets/cmux.env"; do
@@ -2137,7 +2138,19 @@ fi
 if command -v xattr >/dev/null 2>&1; then
   xattr -cr "$APP_PATH" || true
 fi
-if ! /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der "$APP_PATH" >/dev/null 2>&1; then
+# Ad-hoc signatures change on every build, so macOS forgets granted privacy
+# permissions (Accessibility, Screen Recording, Files) after each reload.
+# CMUX_DEV_SIGN_IDENTITY names a local code-signing certificate whose stable
+# designated requirement keeps those grants across rebuilds.
+CMUX_DEV_SIGN_ID="-"
+if [[ -n "${CMUX_DEV_SIGN_IDENTITY:-}" ]]; then
+  if /usr/bin/security find-identity -p codesigning | grep -qF "\"${CMUX_DEV_SIGN_IDENTITY}\""; then
+    CMUX_DEV_SIGN_ID="$CMUX_DEV_SIGN_IDENTITY"
+  else
+    echo "warning: signing identity \"$CMUX_DEV_SIGN_IDENTITY\" not found; using ad-hoc signing" >&2
+  fi
+fi
+if ! /usr/bin/codesign --force --sign "$CMUX_DEV_SIGN_ID" --timestamp=none --generate-entitlement-der "$APP_PATH" >/dev/null 2>&1; then
   if [[ "${CMUX_ALLOW_UNSIGNED_DEV_APP:-}" == "1" ]]; then
     echo "warning: codesign failed for $APP_PATH; continuing because CMUX_ALLOW_UNSIGNED_DEV_APP=1" >&2
   else
