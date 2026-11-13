@@ -275,6 +275,23 @@ struct SidebarUniformRowSpacingTests {
         #expect(abs(w4.minY - w3.maxY - spacing) < 0.5)
     }
 
+    /// "get rid of workspaces label in sidebar" (Lawrence 2026-11-12): by default the one list starts with its first
+    /// row, right under the pins by the row spacing, with no "Workspaces" heading and no gap where it was.
+    @Test(arguments: SidebarDensity.allCases) func theDefaultListStartsWithItsFirstRowAndNoWorkspacesHeading(_ density: SidebarDensity) throws {
+        let (saved, savedMotion) = (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride)
+        (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride) = (density, true)
+        defer { (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride) = (saved, savedMotion) }
+        let h = Harness()
+        defer { h.window.close() }
+        #expect(h.list.displayed.row(for: .listHeader(.workspaces)) == nil, "the list draws a Workspaces heading")
+        #expect(h.list.rowViews[.listHeader(.workspaces)] == nil, "a Workspaces heading view is on screen")
+        let spacing = h.list.displayed.rowSpacing
+        let lastPin = h.inList(try h.pinnedRow(Self.pins[1]))
+        let header = try #require(h.list.displayed.row(for: .group(Self.group)), "no group header")
+        #expect(abs(header.y - lastPin.maxY - spacing) < 0.5,
+                "under the pins: \(header.y - lastPin.maxY) pt, the row spacing is \(spacing) pt")
+    }
+
     @Test(arguments: SidebarDensity.allCases) func thePinStartsOnAnUnpinnedRowsIconColumn(_ density: SidebarDensity) throws {
         let (saved, savedMotion) = (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride)
         (DesignSettings.shared.sidebarSections.density, Motion.reduceMotionOverride) = (density, true)
