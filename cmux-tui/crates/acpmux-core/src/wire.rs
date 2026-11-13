@@ -5,9 +5,14 @@
 //! list or chat payload: later stream implementations fill one frame at a
 //! time.
 
+pub use acpmux_book::index::ListFilter;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::fmt;
 use std::mem::size_of;
+
+fn local_origin() -> String {
+    "local".to_owned()
+}
 
 /// The inclusive encoded-frame limit from the v2 protocol.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -81,6 +86,8 @@ pub enum Anchor {
 pub struct ListKey {
     pub last_activity: u64,
     pub chat_id: String,
+    #[serde(default = "local_origin")]
+    pub origin: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -159,6 +166,10 @@ pub struct Sub {
     pub anchor: Option<Anchor>,
     #[serde(default = "default_window", skip_serializing_if = "Option::is_none")]
     pub window: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<ListFilter>,
 }
 
 /// Descriptive aliases used by clients that model requests explicitly.
@@ -176,6 +187,8 @@ impl Sub {
             cursor: None,
             anchor: None,
             window: default_window(),
+            edition: None,
+            filter: None,
         }
     }
 
@@ -214,6 +227,8 @@ pub struct Page {
     pub after: Option<Position>,
     #[serde(default = "default_page_bytes")]
     pub max_bytes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<ListFilter>,
 }
 
 /// Descriptive alias used by request routers.
@@ -236,6 +251,7 @@ impl Page {
             before: (side == PageSide::Before).then_some(Position::Row(row_id)),
             after: (side == PageSide::After).then_some(Position::Row(row_id)),
             max_bytes: default_page_bytes(),
+            filter: None,
         }
     }
 
@@ -258,6 +274,7 @@ impl Page {
             before: (side == PageSide::Before).then_some(Position::List(key.clone())),
             after: (side == PageSide::After).then_some(Position::List(key)),
             max_bytes: default_page_bytes(),
+            filter: None,
         }
     }
 
@@ -279,6 +296,23 @@ pub struct Window<T> {
     pub rows: Vec<T>,
     pub has_before: bool,
     pub has_after: bool,
+    #[serde(default)]
+    pub edition: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_key: Option<ListKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_key: Option<ListKey>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageResult<T> {
+    pub sid: String,
+    pub rows: Vec<T>,
+    pub has_before: bool,
+    pub has_after: bool,
+    pub before_key: Option<ListKey>,
+    pub after_key: Option<ListKey>,
 }
 
 /// A generic delta shared by list and chat streams.

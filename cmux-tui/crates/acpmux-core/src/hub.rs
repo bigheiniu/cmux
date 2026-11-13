@@ -5,7 +5,10 @@
 //! snapshot through [`ArcSwap`]. Readers load that snapshot without taking a
 //! lock and a list window copies only the rows it will send.
 
-use acpmux_book::index::{IndexLog, Summary, SummaryIndex};
+use acpmux_book::index::{
+    DiskSnapshot, IndexEdition, IndexLog, ReadSide, RowKey, SortKey, Summary, SummaryIndex,
+    replay_generation_logs,
+};
 use arc_swap::ArcSwap;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -15,6 +18,9 @@ use thiserror::Error;
 use tokio::sync::Notify;
 
 use crate::wire::{Frame, FrameError, FrameKind, Sub};
+mod compaction;
+mod disk;
+pub use compaction::CompactionStats;
 
 pub use crate::wire::{Delta, Window};
 
@@ -36,17 +42,17 @@ pub struct SummaryEvent {
 #[derive(Clone, Debug)]
 pub enum ListItem {
     Summary(SummaryEvent),
-    Gone { seq: u64, chat_id: String },
+    Gone { seq: u64, chat_id: String, origin: String },
     Dropped { cursor: u64 },
 }
 
 enum PendingUpdate {
-    Summary(Summary),
+    Summary(Box<Summary>),
     Gone,
 }
 
 struct UpdateQueue {
-    pending: Mutex<HashMap<String, PendingUpdate>>,
+    pending: Mutex<HashMap<RowKey, PendingUpdate>>,
     notify: Notify,
     closed: AtomicBool,
 }
@@ -61,40 +67,44 @@ impl UpdateQueue {
     }
 
     fn submit(&self, summary: Summary) -> Result<(), HubError> {
+        self.enqueue(summary.key(), PendingUpdate::Summary(Box::new(summary)))
+    }
+
+    fn submit_remove(&self, key: RowKey) -> Result<(), HubError> {
+        self.enqueue(key, PendingUpdate::Gone)
+    }
+
+    fn enqueue(&self, key: RowKey, update: PendingUpdate) -> Result<(), HubError> {
+        let mut pending = self.pending.lock().map_err(|_| HubError::WriterGone)?;
         if self.closed.load(Ordering::Acquire) {
             return Err(HubError::WriterGone);
         }
-        self.pending
-            .lock()
-            .map_err(|_| HubError::WriterGone)?
-            .insert(summary.chat_id.clone(), PendingUpdate::Summary(summary));
+        pending.insert(key, update);
         self.notify.notify_one();
         Ok(())
     }
 
-    fn submit_remove(&self, chat_id: String) -> Result<(), HubError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(HubError::WriterGone);
-        }
-        self.pending.lock().map_err(|_| HubError::WriterGone)?.insert(chat_id, PendingUpdate::Gone);
+    fn close(&self) {
+        let _pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.closed.store(true, Ordering::Release);
         self.notify.notify_one();
-        Ok(())
     }
 
-    fn take_batch(&self) -> Vec<(String, PendingUpdate)> {
+    fn take_batch(&self) -> Vec<(RowKey, PendingUpdate)> {
         let Ok(mut pending) = self.pending.lock() else { return Vec::new() };
-        pending.drain().collect()
+        let keys: Vec<_> = pending.keys().take(256).cloned().collect();
+        keys.into_iter().filter_map(|key| pending.remove(&key).map(|value| (key, value))).collect()
     }
 }
 
 #[derive(Clone)]
 enum PendingItem {
     Summary(SummaryEvent),
-    Gone { seq: u64, chat_id: String },
+    Gone { seq: u64, chat_id: String, origin: String },
 }
 
 struct SubscriberState {
-    pending: HashMap<String, PendingItem>,
+    pending: HashMap<RowKey, PendingItem>,
     bytes: usize,
     dropped: Option<u64>,
     cursor: u64,
@@ -155,8 +165,11 @@ fn retain_pending_after(state: &mut SubscriberState, cursor: u64) {
 
 fn enqueue_item(state: &mut SubscriberState, item: ListItem) {
     let (chat_id, pending) = match item {
-        ListItem::Summary(event) => (event.summary.chat_id.clone(), PendingItem::Summary(event)),
-        ListItem::Gone { seq, chat_id } => (chat_id.clone(), PendingItem::Gone { seq, chat_id }),
+        ListItem::Summary(event) => (event.summary.key(), PendingItem::Summary(event)),
+        ListItem::Gone { seq, chat_id, origin } => (
+            RowKey::new(origin.as_str(), chat_id.as_str()),
+            PendingItem::Gone { seq, chat_id, origin },
+        ),
         ListItem::Dropped { cursor } => {
             state.dropped = Some(state.cursor.max(cursor));
             return;
@@ -219,10 +232,10 @@ impl ListReceiver {
                             state.cursor = state.cursor.max(event.seq);
                             return Some(ListItem::Summary(event));
                         }
-                        PendingItem::Gone { seq, chat_id } => {
+                        PendingItem::Gone { seq, chat_id, origin } => {
                             state.bytes = state.bytes.saturating_sub(32);
                             state.cursor = state.cursor.max(seq);
-                            return Some(ListItem::Gone { seq, chat_id });
+                            return Some(ListItem::Gone { seq, chat_id, origin });
                         }
                     }
                 }
@@ -239,6 +252,7 @@ pub struct ListSubscription {
 
 /// The published index and its one-writer input queue.
 pub struct Hub {
+    compaction_counters: Arc<compaction::Counters>,
     published: Arc<ArcSwap<SummaryIndex>>,
     updates: Arc<UpdateQueue>,
     subscribers: Arc<Mutex<Vec<Arc<Subscriber>>>>,
@@ -252,12 +266,18 @@ pub type SummaryHub = Hub;
 /// [`HubWriter::run`], or synchronously in deterministic unit tests with
 /// [`HubWriter::apply`].
 pub struct HubWriter {
+    compaction: Option<compaction::Job>,
+    next_compaction: Option<std::time::Instant>,
+    storage_retry: Option<std::time::Instant>,
+    compaction_counters: Arc<compaction::Counters>,
     published: Arc<ArcSwap<SummaryIndex>>,
     updates: Arc<UpdateQueue>,
     subscribers: Arc<Mutex<Vec<Arc<Subscriber>>>>,
     history: Arc<Mutex<VecDeque<ListItem>>>,
     log: Option<IndexLog>,
     log_errors: Arc<AtomicU64>,
+    retry_log: HashMap<RowKey, acpmux_book::index::IndexRecord>,
+    hydration: Option<disk::Hydration>,
 }
 
 #[derive(Debug, Error)]
@@ -268,6 +288,8 @@ pub enum HubError {
     WrongStream(String),
     #[error("window must be between 1 and {MAX_WINDOW_ROWS} rows")]
     InvalidWindow,
+    #[error("invalid list page anchor or byte budget")]
+    InvalidPage,
     #[error("encoding list frame failed: {0}")]
     Frame(#[from] FrameError),
     #[error("index log failed: {0}")]
@@ -277,6 +299,31 @@ pub enum HubError {
 }
 
 impl Hub {
+    /// One disk start order. Call from a blocking worker; the first window
+    /// needs only the fixed head, the bounded log tail, and one snapshot page.
+    pub fn open(
+        directory: &std::path::Path,
+        boot: u64,
+        random: impl FnOnce() -> u32,
+    ) -> Result<(Self, HubWriter), HubError> {
+        std::fs::create_dir_all(directory)?;
+        let disk = DiskSnapshot::open(directory.join("index.snap"))?;
+        let log = IndexLog::open_with_snapshot(directory.join("index.log"), disk.as_deref())?;
+        let edition = IndexEdition::open(
+            directory,
+            boot,
+            disk.as_ref().is_some_and(|disk| !disk.is_empty()) || log.next_seq() != 0,
+            random,
+        )?;
+        let covered = disk.as_ref().map_or(0, |disk| disk.covered_generation());
+        let index = replay_generation_logs(
+            directory,
+            covered,
+            SummaryIndex::from_disk(disk, edition.edition),
+        )?;
+        Ok(Self::with_log(index, Some(log)))
+    }
+
     /// Creates a hub and its one writer. No task is spawned implicitly, so the
     /// caller controls the runtime and shutdown boundary.
     pub fn new(index: SummaryIndex) -> (Self, HubWriter) {
@@ -289,27 +336,47 @@ impl Hub {
         let subscribers = Arc::new(Mutex::new(Vec::with_capacity(EVENT_CAPACITY)));
         let history = Arc::new(Mutex::new(VecDeque::with_capacity(HISTORY_CAPACITY)));
         let log_errors = Arc::new(AtomicU64::new(0));
+        let compaction_counters = Arc::new(compaction::Counters::default());
+        compaction_counters
+            .oldest_seq
+            .store(log.as_ref().map_or(1, IndexLog::oldest_seq), Ordering::Release);
         let hub = Self {
+            compaction_counters: compaction_counters.clone(),
             published: published.clone(),
             updates: updates.clone(),
             subscribers: subscribers.clone(),
             history: history.clone(),
         };
-        let writer = HubWriter { published, updates, subscribers, history, log, log_errors };
+        let writer = HubWriter {
+            compaction: None,
+            next_compaction: None,
+            storage_retry: None,
+            compaction_counters,
+            published,
+            updates,
+            subscribers,
+            history,
+            log,
+            log_errors,
+            retry_log: HashMap::new(),
+            hydration: None,
+        };
         (hub, writer)
     }
 
     /// A non-blocking enqueue: actor work never waits on list size. The
     /// bounded queue is the writer's backpressure boundary.
     pub fn submit(&self, summary: Summary) -> Result<(), HubError> {
-        self.updates.submit(summary)
+        self.updates.submit(summary.prepare()?)
     }
 
     /// Enqueues a removal in the same keyed slot as summary updates. A later
     /// summary for this chat replaces the removal before the writer takes its
     /// batch, so a burst cannot grow with the number of events.
-    pub fn remove(&self, chat_id: impl Into<String>) -> Result<(), HubError> {
-        self.updates.submit_remove(chat_id.into())
+    pub fn remove(&self, origin: &str, chat_id: &str) -> Result<(), HubError> {
+        let key = RowKey::new(origin, chat_id);
+        key.validate()?;
+        self.updates.submit_remove(key)
     }
 
     pub fn snapshot(&self) -> Arc<SummaryIndex> {
@@ -318,8 +385,7 @@ impl Hub {
 
     /// Wakes a writer task and prevents any later submit from waiting for it.
     pub fn close(&self) {
-        self.updates.closed.store(true, Ordering::Release);
-        self.updates.notify.notify_waiters();
+        self.updates.close();
     }
 
     #[cfg(test)]
@@ -336,7 +402,10 @@ impl Hub {
         let subscriber = Arc::new(Subscriber::new(0));
         self.subscribers.lock().map_err(|_| HubError::WriterGone)?.push(subscriber.clone());
         let index = self.snapshot();
-        let resume_cursor = if sub.cursor.is_some() && cursor <= index.seq() {
+        let resume_cursor = if sub.cursor.is_some()
+            && cursor <= index.seq()
+            && sub.edition == Some(index.edition())
+        {
             let history = self.history.lock().map_err(|_| HubError::WriterGone)?;
             history
                 .front()
@@ -391,50 +460,95 @@ impl Hub {
         index: &SummaryIndex,
         cursor: u64,
     ) -> Result<Frame, HubError> {
-        // A cursor resumes deltas; it does not turn the first window into a
-        // history replay. The window remains a bounded viewport from the
-        // current published snapshot. The later list actor uses the cursor to
-        // select its delta stream.
-        let requested = usize::from(sub.window.unwrap_or(DEFAULT_WINDOW_ROWS as u16));
-        let rows = match sub.anchor.as_ref() {
-            Some(crate::wire::Anchor::List { key, side }) => match side {
-                crate::wire::AnchorSide::Before => {
-                    index.page_before_key((&key.last_activity, &key.chat_id), requested)
-                }
-                crate::wire::AnchorSide::After => {
-                    index.page_after_key(Some((&key.last_activity, &key.chat_id)), requested)
-                }
-                crate::wire::AnchorSide::Around => {
-                    index.page_after_key(Some((&key.last_activity, &key.chat_id)), requested)
-                }
-            },
-            Some(crate::wire::Anchor::End) | Some(crate::wire::Anchor::Row { .. }) | None => {
-                index.page(0, requested)
-            }
+        let requested = validate_window(sub)?;
+        let (key, side) = match sub.anchor.as_ref() {
+            Some(crate::wire::Anchor::List { key, side }) => (
+                Some(book_key(key)),
+                match side {
+                    crate::wire::AnchorSide::Before => ReadSide::Before,
+                    crate::wire::AnchorSide::After => ReadSide::After,
+                    crate::wire::AnchorSide::Around => ReadSide::Around,
+                },
+            ),
+            _ => (None, ReadSide::After),
         };
-        let has_before = matches!(sub.anchor.as_ref(), Some(crate::wire::Anchor::List { .. }))
-            && !rows.is_empty();
-        let has_after = rows.len() < index.len();
-        // The cursor is the index sequence, not a row id. The current snapshot
-        // is exact at `index.seq()` even when the window is short.
-        let mut selected = Vec::with_capacity(rows.len());
-        let mut bytes = 96usize;
-        for summary in rows {
-            let next = summary.encoded_len().saturating_add(2);
-            if !selected.is_empty() && bytes.saturating_add(next) > crate::wire::MAX_PAGE_BYTES {
-                break;
-            }
-            selected.push(summary.as_ref().clone());
-            bytes = bytes.saturating_add(next);
-        }
-        let window = Window::<Summary> {
+        let page = index.read_page(
+            key.as_ref(),
+            side,
+            true,
+            requested,
+            crate::wire::MAX_PAGE_BYTES.saturating_sub(8192 + sub.sid.len()),
+            sub.filter.as_ref(),
+        )?;
+        let window = Window {
             sid: sub.sid.clone(),
             cursor,
-            rows: selected,
-            has_before,
-            has_after,
+            rows: page.rows.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            has_before: page.has_before,
+            has_after: page.has_after,
+            edition: index.edition(),
+            before_key: page.before_key.map(wire_key),
+            after_key: page.after_key.map(wire_key),
         };
-        Frame::json(FrameKind::Window, &window).map_err(HubError::from)
+        let frame = Frame::json(FrameKind::Window, &window)?;
+        if frame.encoded_len() > crate::wire::MAX_PAGE_BYTES {
+            return Err(HubError::InvalidWindow);
+        }
+        Ok(frame)
+    }
+
+    pub fn page(&self, request: &crate::wire::Page) -> Result<Frame, HubError> {
+        if request.stream.as_str() != "list" {
+            return Err(HubError::WrongStream(request.stream.as_str().to_owned()));
+        }
+        let Some((side, crate::wire::Position::List(key))) = request.side() else {
+            return Err(HubError::InvalidPage);
+        };
+        let max = request.max_bytes as usize;
+        if max > crate::wire::MAX_PAGE_BYTES || max <= 8192 + request.sid.len() {
+            return Err(HubError::InvalidPage);
+        }
+        let side = match side {
+            crate::wire::PageSide::Before => ReadSide::Before,
+            crate::wire::PageSide::After => ReadSide::After,
+        };
+        let index = self.snapshot();
+        let page = index.read_page(
+            Some(&book_key(key)),
+            side,
+            false,
+            MAX_WINDOW_ROWS,
+            max - 8192 - request.sid.len(),
+            request.filter.as_ref(),
+        )?;
+        let reply = crate::wire::PageResult {
+            sid: request.sid.clone(),
+            rows: page.rows.iter().map(Arc::as_ref).collect::<Vec<_>>(),
+            has_before: page.has_before,
+            has_after: page.has_after,
+            before_key: page.before_key.map(wire_key),
+            after_key: page.after_key.map(wire_key),
+        };
+        let frame = Frame::json(FrameKind::Page, &reply)?;
+        if frame.encoded_len() > max {
+            return Err(HubError::InvalidPage);
+        }
+        Ok(frame)
+    }
+}
+
+fn book_key(key: &crate::wire::ListKey) -> SortKey {
+    SortKey {
+        last_activity: key.last_activity,
+        row: RowKey::new(key.origin.as_str(), key.chat_id.as_str()),
+    }
+}
+
+fn wire_key(key: SortKey) -> crate::wire::ListKey {
+    crate::wire::ListKey {
+        last_activity: key.last_activity,
+        chat_id: key.row.chat_id.to_string(),
+        origin: key.row.origin.to_string(),
     }
 }
 
@@ -449,27 +563,18 @@ fn validate_window(sub: &Sub) -> Result<usize, HubError> {
 impl HubWriter {
     /// Applies one summary and publishes the resulting immutable snapshot.
     pub fn apply(&mut self, summary: Summary) -> Result<SummaryEvent, HubError> {
-        let record = match self.log.as_mut() {
-            Some(log) => log.append(summary)?,
-            None => {
-                let seq = self.published.load().seq().saturating_add(1);
-                acpmux_book::index::IndexRecord {
-                    seq,
-                    origin: summary.origin.clone(),
-                    chat_id: summary.chat_id.clone(),
-                    summary,
-                    gone: false,
-                }
-            }
+        let summary = summary.prepare()?;
+        let record = acpmux_book::index::IndexRecord {
+            seq: self.published.load().seq().saturating_add(1),
+            origin: summary.origin.clone(),
+            chat_id: summary.chat_id.clone(),
+            summary,
+            gone: false,
         };
-        if let Some(log) = self.log.as_mut() {
-            // A summary cursor is durable at append; a restart must never
-            // publish a sequence that the index log did not sync.
-            log.sync()?;
-        }
+        self.persist(&record);
         let next = self.published.load_full().apply(record.seq, record.summary);
         let summary = next
-            .get(&record.chat_id)
+            .get_row(&RowKey::new(record.origin.as_str(), record.chat_id.as_str()))
             .ok_or_else(|| HubError::MissingSummary(record.chat_id.clone()))?;
         let event = SummaryEvent { seq: record.seq, summary };
         self.published.store(Arc::new(next));
@@ -495,37 +600,52 @@ impl HubWriter {
         });
     }
 
-    pub fn remove(&mut self, chat_id: &str) -> Result<bool, HubError> {
-        self.apply_remove(chat_id)
+    pub fn remove(&mut self, origin: &str, chat_id: &str) -> Result<bool, HubError> {
+        self.apply_remove(&RowKey::new(origin, chat_id))
     }
 
-    fn apply_remove(&mut self, chat_id: &str) -> Result<bool, HubError> {
-        if self.published.load().get(chat_id).is_none() {
+    fn apply_remove(&mut self, key: &RowKey) -> Result<bool, HubError> {
+        key.validate()?;
+        let current = self.published.load_full();
+        if current.get_row(key).is_none() && current.disk().is_none() {
             return Ok(false);
         }
-        let seq = match self.log.as_mut() {
-            Some(log) => log.append_remove(chat_id.to_owned())?.seq,
-            None => self.published.load().seq().saturating_add(1),
+        let seq = current.seq().saturating_add(1);
+        self.persist(&acpmux_book::index::IndexRecord {
+            seq,
+            origin: key.origin.to_string(),
+            chat_id: key.chat_id.to_string(),
+            summary: Summary::new(key.chat_id.to_string()),
+            gone: true,
+        });
+        let Some(next) = current.remove_row(seq, key) else {
+            return Ok(false);
         };
-        if let Some(log) = self.log.as_mut() {
-            log.sync()?;
-        }
-        let current = self.published.load_full();
-        let Some(next) = current.remove(seq, chat_id) else { return Ok(false) };
         self.published.store(Arc::new(next));
-        self.record_history(ListItem::Gone { seq, chat_id: chat_id.to_owned() });
-        self.publish_gone(seq, chat_id.to_owned());
+        self.record_history(ListItem::Gone {
+            seq,
+            chat_id: key.chat_id.to_string(),
+            origin: key.origin.to_string(),
+        });
+        self.publish_gone(seq, key);
         Ok(true)
     }
 
-    fn publish_gone(&self, seq: u64, chat_id: String) {
+    fn publish_gone(&self, seq: u64, key: &RowKey) {
         let Ok(mut subscribers) = self.subscribers.lock() else { return };
         subscribers.retain(|subscriber| {
             let Ok(mut state) = subscriber.state.lock() else { return true };
             if seq <= state.cursor || state.dropped.is_some() {
                 return state.dropped.is_none();
             }
-            enqueue_item(&mut state, ListItem::Gone { seq, chat_id: chat_id.clone() });
+            enqueue_item(
+                &mut state,
+                ListItem::Gone {
+                    seq,
+                    chat_id: key.chat_id.to_string(),
+                    origin: key.origin.to_string(),
+                },
+            );
             subscriber.notify.notify_one();
             state.dropped.is_none()
         });
@@ -540,41 +660,48 @@ impl HubWriter {
         }
     }
 
-    /// Runs the single writer until all senders are dropped.
+    /// Disk writes, group syncs and hydration run off runtime workers.
     pub async fn run(mut self) -> Result<(), HubError> {
-        while !self.updates.closed.load(Ordering::Acquire) {
-            self.updates.notify.notified().await;
-            for (chat_id, update) in self.updates.take_batch() {
-                match update {
-                    PendingUpdate::Summary(summary) => {
-                        if self.apply(summary.clone()).is_err() {
-                            self.log_errors.fetch_add(1, Ordering::Relaxed);
-                            // Keep the in-memory index current while a failed
-                            // log is retried by the next update.
-                            let seq = self.published.load().seq().saturating_add(1);
-                            let next = self.published.load_full().apply(seq, summary.clone());
-                            if let Some(published) = next.get(&summary.chat_id) {
-                                let event = SummaryEvent { seq, summary: published };
-                                self.published.store(Arc::new(next));
-                                self.record_history(ListItem::Summary(event.clone()));
-                                self.publish(event);
-                            }
-                        }
-                    }
-                    PendingUpdate::Gone => {
-                        if self.apply_remove(&chat_id).is_err() {
-                            self.log_errors.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
+        self.start_hydration();
+        loop {
+            self.finish_compaction(false).await;
+            let (pending, closed) = {
+                let pending = self.updates.pending.lock().map_err(|_| HubError::WriterGone)?;
+                (pending.is_empty(), self.updates.closed.load(Ordering::Acquire))
+            };
+            if pending && closed {
+                break;
+            }
+            if pending && self.hydration.is_none() {
+                let retry = [self.next_compaction, self.storage_retry].into_iter().flatten().min();
+                tokio::select! {
+                    () = self.updates.notify.notified() => {},
+                    () = async {
+                        if let Some(job) = self.compaction.as_mut() { job.wait_ready().await; }
+                        else { std::future::pending::<()>().await; }
+                    } => {},
+                    () = async {
+                        if let Some(retry) = retry { tokio::time::sleep_until(retry.into()).await; }
+                        else { std::future::pending::<()>().await; }
+                    } => {},
                 }
             }
+            self = tokio::task::spawn_blocking(move || {
+                self.process_batch();
+                self
+            })
+            .await
+            .map_err(|_| HubError::WriterGone)?;
         }
+        self.finish_compaction(true).await;
+        tokio::task::spawn_blocking(move || self.sync_batch())
+            .await
+            .map_err(|_| HubError::WriterGone)??;
         Ok(())
     }
 
     pub fn close(&self) {
-        self.updates.closed.store(true, Ordering::Release);
-        self.updates.notify.notify_waiters();
+        self.updates.close();
     }
 
     pub fn log_errors(&self) -> u64 {
@@ -586,6 +713,15 @@ impl HubWriter {
 pub fn delta_frame(delta: &Delta<Summary>) -> Result<Frame, FrameError> {
     crate::wire::delta_frame(delta)
 }
+
+#[cfg(test)]
+mod compaction_gate;
+#[cfg(test)]
+mod compaction_tests;
+#[cfg(test)]
+mod disk_gates;
+#[cfg(test)]
+mod storage_tests;
 
 #[cfg(test)]
 mod tests {
@@ -603,9 +739,9 @@ mod tests {
         summary
     }
 
-    fn gate(name: &str, small: u128, god: u128) {
+    fn gate(name: &str, small: u128, god: u128, god_all: u128) {
         let line = format!(
-            "{{\"name\":\"{name}\",\"small_p95\":{small},\"god_p95\":{god},\"unit\":\"ns\"}}"
+            "{{\"name\":\"{name}\",\"small_p95\":{small},\"god_p95\":{god},\"god_p95_all\":{god_all},\"unit\":\"ns\"}}"
         );
         eprintln!("{line}");
         if let Ok(path) = std::env::var("V2_GATE_OUT")
@@ -723,7 +859,7 @@ mod tests {
             all_god_p95 <= small_p95.saturating_mul(2),
             "first window all-sample p95 exceeded 2x small p95: small={small_p95}ns god={all_god_p95}ns"
         );
-        gate("v2.pr05.first_list_window", small_p95, god_p95);
+        gate("v2.pr05.first_list_window", small_p95, god_p95, all_god_p95);
 
         let small_index = populated_index("s", 20);
         let god_index = populated_index("g", 11_000);
@@ -745,7 +881,7 @@ mod tests {
             god_change_p95 <= 10_000,
             "summary change god p95 exceeded 10us: {god_change_p95}ns"
         );
-        gate("v2.pr05.summary_change", small_change_p95, god_change_p95);
+        gate("v2.pr05.summary_change", small_change_p95, god_change_p95, all_god_change_p95);
     }
 
     #[test]
@@ -781,7 +917,7 @@ mod tests {
             ListItem::Summary(event) => assert_eq!(event.summary.chat_id, "live-chat"),
             other => panic!("expected summary, got {other:?}"),
         }
-        hub.remove("live-chat").unwrap();
+        hub.remove("local", "live-chat").unwrap();
         match subscription.receiver.recv().await.unwrap() {
             ListItem::Gone { chat_id, .. } => assert_eq!(chat_id, "live-chat"),
             other => panic!("expected removal, got {other:?}"),
@@ -843,8 +979,8 @@ mod tests {
     fn removal_publishes_a_gone_change_and_removes_the_row() {
         let (hub, mut writer) = Hub::new(SummaryIndex::new());
         writer.apply(summary("gone", 1)).unwrap();
-        assert!(writer.remove("gone").unwrap());
+        assert!(writer.remove("local", "gone").unwrap());
         assert!(hub.snapshot().get("gone").is_none());
-        assert!(!writer.remove("gone").unwrap());
+        assert!(!writer.remove("local", "gone").unwrap());
     }
 }
