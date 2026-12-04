@@ -1,0 +1,1459 @@
+#!/usr/bin/env python3
+"""cmux-cockpit: a lightweight cmux workspace for living on one remote dev box.
+
+    ┌ tree ──────┬ slots (preset layout) ──────────────┐
+    │ tls-style  │  1 │ 2        1 │ 2       1 │ 2     │
+    │ session    │    │          ──┼──         │ ──    │
+    │ picker     │    │          3 │ 4         │ 3     │
+    ├────────────┴──────────────────────────────────────┤
+    │ host cpu/mem/disk · Claude Code tokens today      │
+    └───────────────────────────────────────────────────┘
+
+Usage:
+  cmux-cockpit up [--host H] [--tab T] [--layout L] [--rebuild]
+  cmux-cockpit layout L          switch preset (single cols rows stack grid)
+  cmux-cockpit put SLOT SESSION  put a remote tmux session into slot 1-4
+  cmux-cockpit status            print saved state
+
+Everything that matters (layout, slot -> session, folded folders) lives in
+~/.config/cmux-cockpit/<host>/<tab>.json, so a dropped SSH link or a cmux
+restart loses nothing: panes reconnect on their own, and `up` rebuilds the
+workspace from the file. All SSH traffic shares one ControlMaster connection.
+
+Internal pane commands: tree, slot N, bar.
+"""
+import argparse
+import base64
+import curses
+import json
+import locale
+import os
+import queue
+import select
+import shlex
+import signal
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tty
+import unicodedata
+from pathlib import Path
+
+SELF = os.path.realpath(__file__)
+DEFAULT_HOST = os.environ.get("COCKPIT_HOST", "dev02")
+CONFIG_ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "cmux-cockpit"
+CACHE_ROOT = Path.home() / ".cache" / "cmux-cockpit"
+CM_DIR = CACHE_ROOT / "cm"
+TREE_SCRIPT = os.environ.get("COCKPIT_TREE_SCRIPT", "~/workspace/PostTrain/scripts/tmux-tree.py")
+MAX_SLOTS = 4
+UNGROUPED = "未归类"
+
+# name -> (slot count, sketch). Order is the `l` cycle order.
+LAYOUTS = {
+    "single": (1, "1"),
+    "cols": (2, "1|2"),
+    "stack": (3, "1|2/3"),
+    "grid": (4, "2x2"),
+    "rows": (2, "1/2"),
+}
+
+DEFAULT_STATE = {
+    "layout": "stack",
+    "slots": [""] * MAX_SLOTS,
+    "active": 0,
+    "open": [],
+    "left": 0.22,
+    "bottom": 0.9,
+}
+
+
+# ---------------------------------------------------------------- state ----
+
+def state_path(host, tab):
+    return CONFIG_ROOT / host / f"{tab}.json"
+
+
+def runtime_dir(host, tab):
+    d = CACHE_ROOT / host / tab
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def load_state(host, tab):
+    st = json.loads(json.dumps(DEFAULT_STATE))
+    try:
+        st.update(json.loads(state_path(host, tab).read_text()))
+    except (OSError, ValueError):
+        pass
+    st["slots"] = (list(st.get("slots") or []) + [""] * MAX_SLOTS)[:MAX_SLOTS]
+    if st.get("layout") not in LAYOUTS:
+        st["layout"] = DEFAULT_STATE["layout"]
+    st["active"] = max(0, min(int(st.get("active", 0)), slot_count(st) - 1))
+    return st
+
+
+def save_state(host, tab, st):
+    p = state_path(host, tab)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+    os.replace(tmp, p)
+
+
+def slot_count(st):
+    return LAYOUTS[st["layout"]][0]
+
+
+def state_mtime(host, tab):
+    try:
+        return state_path(host, tab).stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+# ------------------------------------------------------------------ ssh ----
+
+def ssh_cmd(host, *, tty_=False, master="auto"):
+    CM_DIR.mkdir(parents=True, exist_ok=True)
+    return [
+        "ssh", "-tt" if tty_ else "-T",
+        "-o", f"ControlMaster={master}",
+        "-o", f"ControlPath={CM_DIR}/%C",
+        "-o", "ControlPersist=600",
+        # Notice a dead link in ~15s instead of the user's 11-minute default.
+        "-o", "ServerAliveInterval=5",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ConnectTimeout=25",
+        "-o", "LogLevel=ERROR",
+        host,
+    ]
+
+
+def ssh_env():
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"  # remote boxes rarely carry xterm-ghostty terminfo
+    return env
+
+
+def ensure_master(host, timeout=40):
+    check = ssh_cmd(host)[:-1] + ["-O", "check", host]
+    if subprocess.run(check, capture_output=True).returncode == 0:
+        return True
+    try:
+        return subprocess.run(ssh_cmd(host)[:-1] + ["-fN", host], stdin=subprocess.DEVNULL,
+                              timeout=timeout, env=ssh_env()).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def remote_python(mode, *args):
+    boot = "import base64;exec(base64.b64decode('%s').decode())" % base64.b64encode(REMOTE.encode()).decode()
+    return "python3 -u -c %s %s" % (shlex.quote(boot), " ".join(shlex.quote(a) for a in (mode, *args)))
+
+
+class Stream:
+    """Long-lived `ssh host python3 <mode>` emitting JSON lines; reconnects forever."""
+
+    def __init__(self, host, mode, *args):
+        self.host, self.mode, self.args = host, mode, args
+        self.q = queue.Queue()
+        self.last_ok = 0.0
+        self.error = ""
+        self.proc = None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        backoff = 1
+        while True:
+            started = time.time()
+            try:
+                self.proc = subprocess.Popen(
+                    ssh_cmd(self.host) + [remote_python(self.mode, *self.args)],
+                    # stdin stays open: when this process dies the remote side sees EOF and exits,
+                    # so a closed pane never leaves an ssh stream behind.
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=ssh_env(), text=True, bufsize=1)
+                for line in self.proc.stdout:
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    self.last_ok = time.time()
+                    self.error = ""
+                    backoff = 1
+                    self.q.put(msg)
+                self.proc.wait()
+                err = (self.proc.stderr.read() or "").strip().splitlines()
+                self.error = err[-1][:200] if err else f"ssh exited {self.proc.returncode}"
+            except OSError as e:
+                self.error = str(e)
+            if time.time() - started > 30:
+                backoff = 1
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+    def online(self, stale=20):
+        return time.time() - self.last_ok < stale
+
+
+# --------------------------------------------------------------- cmux -----
+
+def cmux_bin():
+    for c in (os.environ.get("COCKPIT_CMUX"), os.environ.get("CMUX_BUNDLED_CLI_PATH"),
+              "/Applications/cmux.app/Contents/Resources/bin/cmux"):
+        if c and os.access(c, os.X_OK):
+            return c
+    return "cmux"
+
+
+def cmux(*args, timeout=10, check=False):
+    try:
+        r = subprocess.run([cmux_bin(), *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        if check:
+            raise SystemExit(f"cmux {args[0]} failed: {e}")
+        return None
+    if check and r.returncode != 0:
+        raise SystemExit(f"cmux {' '.join(args[:1])} failed: {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+def cmux_bg(*args):
+    threading.Thread(target=cmux, args=args, kwargs={"timeout": 5}, daemon=True).start()
+
+
+# --------------------------------------------------------------- layout ---
+
+def pane_cmd(host, tab, *args):
+    return " ".join(shlex.quote(a) for a in (sys.executable, SELF, *args, "--host", host, "--tab", tab))
+
+
+def pane(name, command):
+    return {"pane": {"surfaces": [{"type": "terminal", "name": name, "command": command}]}}
+
+
+def split(direction, ratio, a, b):
+    return {"direction": direction, "split": ratio, "children": [a, b]}
+
+
+def build_layout(host, tab, st, native=False):
+    slots = [pane(f"{i + 1} · {st['slots'][i] or 'empty'}", pane_cmd(host, tab, "slot", str(i)))
+             for i in range(slot_count(st))]
+    H, V = "horizontal", "vertical"
+    right = {
+        "single": lambda s: s[0],
+        "cols": lambda s: split(H, 0.5, s[0], s[1]),
+        "rows": lambda s: split(V, 0.5, s[0], s[1]),
+        "stack": lambda s: split(H, 0.5, s[0], split(V, 0.5, s[1], s[2])),
+        "grid": lambda s: split(V, 0.5, split(H, 0.5, s[0], s[1]), split(H, 0.5, s[2], s[3])),
+    }[st["layout"]](slots)
+    if native:
+        return right  # tree lives in the cmux sidebar, status in the cmux status bar
+    tree = pane(f"{host} sessions", pane_cmd(host, tab, "tree"))
+    bar = pane(f"{host} status", pane_cmd(host, tab, "bar"))
+    return split(V, st["bottom"], split(H, st["left"], tree, right), bar)
+
+
+def list_workspaces():
+    """[(ref, uuid, title)] for the caller's window, or None if cmux is unreachable."""
+    r = cmux("--id-format", "both", "list-workspaces")
+    if not r or r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.splitlines():
+        toks = line.lstrip("* ").split(None, 2)
+        if len(toks) >= 2 and toks[0].startswith("workspace:"):
+            title = toks[2] if len(toks) > 2 else ""
+            out.append((toks[0], toks[1], title.replace("[selected]", "").strip()))
+    return out
+
+
+def pid_alive(path):
+    try:
+        os.kill(int(path.read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def panes_alive(rt):
+    return any(pid_alive(rt / f"slot{i}.loop") for i in range(MAX_SLOTS))
+
+
+SIDEBAR_DIR = Path.home() / ".config" / "cmux" / "sidebars"
+SIDEBAR_SOURCES = Path(SELF).parent / "sidebars"
+FEED_KEY = "cockpit"
+
+
+def native_supported():
+    """True when this cmux build has the sidebar feed + status bar methods."""
+    r = cmux("rpc", "system.capabilities")
+    return bool(r and r.returncode == 0 and "sidebar.feed.set" in r.stdout and "sidebar.statusbar.set" in r.stdout)
+
+
+def cmux_rpc(method, params, timeout=5):
+    try:
+        r = subprocess.run([cmux_bin(), "rpc", method, "-"], input=json.dumps(params, ensure_ascii=False),
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def install_native_ui(height):
+    SIDEBAR_DIR.mkdir(parents=True, exist_ok=True)
+    for src in SIDEBAR_SOURCES.glob("*.js"):
+        dst = SIDEBAR_DIR / src.name
+        if not dst.exists() or dst.read_bytes() != src.read_bytes():
+            dst.write_bytes(src.read_bytes())
+    cmux("sidebar", "select", "cockpit")
+    cmux_rpc("sidebar.statusbar.set", {"name": "cockpit-status", "height": height})
+
+
+def ensure_feeder(host, tab):
+    rt = runtime_dir(host, tab)
+    if pid_alive(rt / "feeder.pid"):
+        return
+    subprocess.Popen([sys.executable, SELF, "feeder", "--host", host, "--tab", tab],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=open(rt / "feeder.log", "a"), start_new_session=True)
+
+
+def cmd_up(a):
+    host, tab = a.host, a.tab
+    st = load_state(host, tab)
+    if a.layout:
+        if a.layout not in LAYOUTS:
+            raise SystemExit(f"unknown layout {a.layout!r}; pick one of {', '.join(LAYOUTS)}")
+        st["layout"] = a.layout
+        st["active"] = min(st["active"], slot_count(st) - 1)
+        save_state(host, tab, st)
+    rt = runtime_dir(host, tab)
+    title = f"{host} · {tab}"
+    stored = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    spaces = list_workspaces() or []
+    # Ours: the stored UUID, plus any leftover with our exact title (id file lost, crash mid-rebuild).
+    ours = [u for _, u, t in spaces if u == stored or t == title]
+    if getattr(a, "classic", False):
+        st["classic"] = True
+    if getattr(a, "native", False):
+        st["classic"] = False
+    native = not st.get("classic") and native_supported()
+    save_state(host, tab, st)
+    if native:
+        install_native_ui(st.get("bar_height", 52))
+        ensure_feeder(host, tab)
+    if stored in ours and not a.rebuild and not a.layout and panes_alive(rt):
+        cmux("select-workspace", "--workspace", stored)
+        print(f"cockpit {host}/{tab} already running; focused it")
+        return
+    if not a.quiet:
+        print(f"connecting to {host} ...", flush=True)
+    if not ensure_master(host) and not a.quiet:
+        print(f"warning: could not reach {host} yet; panes will keep retrying", file=sys.stderr)
+    r = cmux("new-workspace", "--name", title, "--focus", "true",
+             "--layout", json.dumps(build_layout(host, tab, st, native), ensure_ascii=False), timeout=20, check=True)
+    ref = next((tok for tok in r.stdout.split() if tok.startswith("workspace:")), "")
+    new = ""
+    for _ in range(20):  # the new workspace shows up in listings a beat later
+        new = next((u for rf, u, _ in list_workspaces() or [] if rf == ref), "")
+        if new:
+            break
+        time.sleep(0.25)
+    (rt / "workspace").write_text(new or ref)
+    for u in ours:
+        if u != new:
+            cmux("close-workspace", "--force", "--workspace", u)
+    if not a.quiet:
+        mode = "native sidebar + status bar" if native else "classic panes"
+        print(f"cockpit {host}/{tab}: layout {st['layout']} ({LAYOUTS[st['layout']][1]}), {mode}")
+
+
+def spawn_rebuild(host, tab):
+    subprocess.Popen([sys.executable, SELF, "up", "--rebuild", "--quiet", "--host", host, "--tab", tab],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def assign(host, tab, slot, name):
+    """Put `name` into `slot` (swapping if it already sits in another slot); kick both panes."""
+    st = load_state(host, tab)
+    kicked = {slot}
+    if name and name in st["slots"]:
+        other = st["slots"].index(name)
+        if other == slot:
+            return st
+        st["slots"][other] = st["slots"][slot]
+        kicked.add(other)
+    st["slots"][slot] = name
+    save_state(host, tab, st)
+    rt = runtime_dir(host, tab)
+    for i in kicked:
+        try:
+            os.kill(int((rt / f"slot{i}.pid").read_text()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    return st
+
+
+def cmd_put(a):
+    slot = int(a.slot) - 1
+    if not 0 <= slot < MAX_SLOTS:
+        raise SystemExit("slot must be 1-4")
+    assign(a.host, a.tab, slot, a.session)
+
+
+def cmd_layout(a):
+    a.rebuild, a.quiet, a.classic, a.native = True, False, False, False
+    cmd_up(a)
+
+
+def cmd_status(a):
+    st = load_state(a.host, a.tab)
+    print(f"{a.host}/{a.tab}: layout {st['layout']} ({LAYOUTS[st['layout']][1]}), file {state_path(a.host, a.tab)}")
+    for i in range(MAX_SLOTS):
+        mark = "" if i < slot_count(st) else "  (hidden in this layout)"
+        print(f"  {i + 1}: {st['slots'][i] or '-'}{mark}")
+
+
+# ----------------------------------------------------------------- slot ---
+
+RESET_TERM = "\033[?1049l\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?2004l\033[?25h\033c"
+
+
+def wait_for(host, tab, idx, seconds, current):
+    """Sleep up to `seconds`; return 'key' on Enter, 'changed' if our slot was reassigned."""
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd) if os.isatty(fd) else None
+    try:
+        if old:
+            tty.setcbreak(fd)
+        end = time.time() + seconds if seconds else float("inf")
+        while time.time() < end:
+            r, _, _ = select.select([sys.stdin], [], [], 1.0)
+            if r:
+                ch = os.read(fd, 64)
+                if b"\r" in ch or b"\n" in ch:
+                    return "key"
+            if load_state(host, tab)["slots"][idx] != current:
+                return "changed"
+        return "timeout"
+    finally:
+        if old:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def banner(lines):
+    sys.stdout.write(RESET_TERM + "\033[2J\033[H")
+    for ln in lines:
+        sys.stdout.write(ln + "\n")
+    sys.stdout.flush()
+
+
+def cmd_slot(a):
+    host, tab, idx = a.host, a.tab, int(a.index)
+    rt = runtime_dir(host, tab)
+    pidfile = rt / f"slot{idx}.pid"
+    surface = os.environ.get("CMUX_SURFACE_ID", "")
+    (rt / f"slot{idx}.loop").write_text(str(os.getpid()))
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # kicks target the ssh child, never us
+    backoff, force_create, titled = 2, False, None
+    while True:
+        name = load_state(host, tab)["slots"][idx]
+        if surface and titled != name:
+            cmux_bg("rename-tab", "--surface", surface, f"{idx + 1} · {name or 'empty'}")
+            titled = name
+        if not name:
+            banner([f"\033[1mslot {idx + 1}\033[0m is empty.",
+                    "", "Pick a session in the tree on the left",
+                    f"(click slot {idx + 1} first to target it).",
+                    "", f"or: cmux-cockpit put {idx + 1} <session>"])
+            wait_for(host, tab, idx, 0, name)
+            continue
+        # Always single-quote: zsh would expand a bare `=name` as a command path.
+        quoted = "'" + ("" if force_create else "=") + name.replace("'", "'\\''") + "'"
+        remote = (f"tmux new-session -A -s {quoted}" if force_create
+                  else f"tmux attach-session -t {quoted}")
+        force_create = False
+        sys.stdout.write(RESET_TERM + f"\033[2mattaching {host}:{name} ...\033[0m\r\n")
+        sys.stdout.flush()
+        started = time.time()
+        proc = subprocess.Popen(ssh_cmd(host, tty_=True) + [remote], env=ssh_env())
+        pidfile.write_text(str(proc.pid))
+        rc = proc.wait()
+        try:
+            pidfile.unlink()
+        except OSError:
+            pass
+        if load_state(host, tab)["slots"][idx] != name:
+            continue  # reassigned from the tree: attach the new one right away
+        if rc == 255 or rc < 0 and time.time() - started > 5:
+            # Link dropped (or master died). Reconnect with backoff; Enter retries now.
+            if time.time() - started > 60:
+                backoff = 2
+            banner([f"\033[33m{host} connection lost\033[0m (slot {idx + 1}: {name})",
+                    f"reconnecting in {backoff}s · Enter = now"])
+            wait_for(host, tab, idx, backoff, name)
+            backoff = min(backoff * 2, 30)
+            continue
+        backoff = 2
+        if rc < 0:
+            continue
+        gone = rc != 0 and time.time() - started < 5
+        banner([f"\033[1m{name}\033[0m " + ("does not exist on " + host if gone else "detached") + ".",
+                "", "Enter = " + ("create it" if gone else "reattach"),
+                "or pick another session on the left."])
+        if wait_for(host, tab, idx, 0, name) == "key":
+            force_create = gone
+
+
+# ----------------------------------------------------------------- tree ---
+
+def dwidth(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def clip(s, width):
+    out, w = [], 0
+    for c in s:
+        cw = 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        if w + cw > width:
+            break
+        out.append(c)
+        w += cw
+    return "".join(out)
+
+
+def age(seconds):
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{seconds // size}{unit}"
+    return "now"
+
+
+def node_count(node):
+    return len(node.get("sessions", [])) + sum(node_count(c) for c in node.get("children", {}).values())
+
+
+def flatten(node, is_open, match, level=0, path=()):
+    rows = []
+    for name, child in node.get("children", {}).items():
+        p = path + (name,)
+        sub = flatten(child, is_open, match, level + 1, p)
+        if match and not sub:
+            continue
+        rows.append({"kind": "folder", "level": level, "name": name, "path": "/".join(p),
+                     "count": node_count(child), "open": bool(match) or is_open("/".join(p))})
+        if rows[-1]["open"]:
+            rows.extend(sub)
+    for s in node.get("sessions", []):
+        if not match or match in s["name"].lower():
+            rows.append({"kind": "session", "level": level, "name": s["name"], "s": s})
+    return rows
+
+
+class Picker:
+    def __init__(self, scr, host, tab):
+        self.scr, self.host, self.tab = scr, host, tab
+        self.rt = runtime_dir(host, tab)
+        self.st = load_state(host, tab)
+        self.st_mtime = state_mtime(host, tab)
+        self.cache = self.rt / "tree.json"
+        try:
+            self.data = json.loads(self.cache.read_text())
+        except (OSError, ValueError):
+            self.data = None
+        self.stream = Stream(host, "tree", TREE_SCRIPT)
+        self.cursor, self.top = 0, 0
+        self.filter, self.filtering = "", False
+        self.rows, self.msg, self.msg_t = [], "", 0
+        self.layout_hits = {}
+
+    # -- helpers
+    def flash(self, text):
+        self.msg, self.msg_t = text, time.time()
+
+    def reload_state(self):
+        m = state_mtime(self.host, self.tab)
+        if m != self.st_mtime:
+            self.st, self.st_mtime = load_state(self.host, self.tab), m
+
+    def save(self):
+        save_state(self.host, self.tab, self.st)
+        self.st_mtime = state_mtime(self.host, self.tab)
+
+    def toggle(self, path):
+        o = set(self.st["open"])
+        o.symmetric_difference_update({path})
+        self.st["open"] = sorted(o)
+        self.save()
+
+    def put(self, name, focus):
+        slot = self.st["active"]
+        self.st = assign(self.host, self.tab, slot, name)
+        self.st_mtime = state_mtime(self.host, self.tab)
+        self.flash(f"{name} → slot {slot + 1}")
+        if focus:
+            try:
+                surface = (self.rt / f"slot{slot}.surface").read_text().strip()
+            except OSError:
+                surface = ""
+            if surface:
+                cmux_bg("focus-panel", "--panel", surface)
+
+    def cycle_layout(self, step=1):
+        names = list(LAYOUTS)
+        self.st["layout"] = names[(names.index(self.st["layout"]) + step) % len(names)]
+        self.st["active"] = min(self.st["active"], slot_count(self.st) - 1)
+        self.save()
+        self.flash(f"layout → {self.st['layout']} ({LAYOUTS[self.st['layout']][1]}) rebuilding…")
+        spawn_rebuild(self.host, self.tab)
+
+    # -- drawing
+    def draw(self):
+        scr = self.scr
+        scr.erase()
+        h, w = scr.getmaxyx()
+        if h < 6 or w < 12:
+            scr.addstr(0, 0, clip("too small", w - 1))
+            scr.refresh()
+            return
+        tree = (self.data or {}).get("tree") or {}
+        match = self.filter.lower() if self.filter else ""
+        self.rows = flatten(tree, lambda p: p in self.st["open"], match)
+        online = self.stream.online()
+        n = (self.data or {}).get("n", 0)
+        status = f"● {n}" if online else ("✕ offline" if self.data else "… connecting")
+        head = f" {self.host} {status}"
+        scr.addstr(0, 0, clip(head, w - 1), curses.A_BOLD | (C["ok"] if online else C["warn"]))
+        sketch = f"[{self.st['layout']} {LAYOUTS[self.st['layout']][1]}]"
+        x = max(dwidth(head) + 1, w - 1 - len(sketch))
+        if x + len(sketch) < w:
+            scr.addstr(0, x, sketch, C["dim"])
+        self.layout_hits = {0: True}
+        if self.filtering or self.filter:
+            scr.addstr(1, 0, clip(f" /{self.filter}" + ("▏" if self.filtering else ""), w - 1), C["folder"])
+        elif not online and self.stream.error:
+            scr.addstr(1, 0, clip(" " + self.stream.error, w - 1), C["dim"])
+
+        n_slots = slot_count(self.st)
+        footer = n_slots + 1
+        body_top, body_h = 2, max(1, h - 2 - footer)
+        self.cursor = max(0, min(self.cursor, len(self.rows) - 1))
+        if self.cursor < self.top:
+            self.top = self.cursor
+        if self.cursor >= self.top + body_h:
+            self.top = self.cursor - body_h + 1
+        self.top = max(0, min(self.top, max(0, len(self.rows) - body_h)))
+        slot_of = {s: i for i, s in enumerate(self.st["slots"][:n_slots]) if s}
+        now = (self.data or {}).get("now", int(time.time()))
+        for i, row in enumerate(self.rows[self.top:self.top + body_h]):
+            y = body_top + i
+            sel = self.top + i == self.cursor
+            ind = "  " * row["level"]
+            if row["kind"] == "folder":
+                text = f"{ind}{'▾' if row['open'] else '▸'} {row['name']}/ ({row['count']})"
+                attr = C["warn"] if row["name"] == UNGROUPED else C["folder"]
+                scr.addstr(y, 0, clip(text, w - 1), (attr | curses.A_BOLD) if not sel else C["cursor"])
+            else:
+                s = row["s"]
+                idle = max(0, now - s["activity"])
+                tag = f"[{slot_of[row['name']] + 1}]" if row["name"] in slot_of else ""
+                right = f"{tag}{'●' if s['attached'] else ' '}{age(idle):>4}"
+                name_w = max(1, w - 1 - len(right) - 1 - dwidth(ind) - 2)
+                left = f"{ind}  {clip(row['name'], name_w)}"
+                line = left + " " * max(1, w - 1 - dwidth(left) - len(right)) + right
+                attr = C["cursor"] if sel else (C["dim"] if idle > 6 * 3600 and not tag else 0)
+                scr.addstr(y, 0, clip(line, w - 1), attr)
+                if tag and not sel:
+                    scr.addstr(y, max(0, w - 1 - len(right)), tag, C["ok"] | curses.A_BOLD)
+        if not self.rows:
+            scr.addstr(body_top, 1, clip("no sessions" if self.data else "waiting for tmux…", w - 2), C["dim"])
+
+        y0 = h - footer
+        if self.msg and time.time() - self.msg_t < 4:
+            hint = " " + self.msg
+        else:
+            hint = " ⏎ open · 1-4 slot · l layout · / find · ? help"
+        scr.addstr(y0, 0, clip(hint, w - 1), C["dim"])
+        for i in range(n_slots):
+            act = i == self.st["active"]
+            text = f"{'▶' if act else ' '}{i + 1} {self.st['slots'][i] or '—'}"
+            scr.addstr(y0 + 1 + i, 0, clip(text, w - 1), (C["ok"] | curses.A_REVERSE) if act else 0)
+        scr.refresh()
+
+    def help(self):
+        lines = ["cmux-cockpit keys", "",
+                 "j/k ↑/↓   move      g/G  top/bottom",
+                 "⏎         put session in ▶ slot + focus it",
+                 "click     put session in ▶ slot",
+                 "space ←→  fold / unfold folder",
+                 "1-4       choose target slot (▶)",
+                 "x         empty the ▶ slot",
+                 "l / L     next / previous layout",
+                 "           single 1 · cols 1|2 · stack 1|2/3",
+                 "           grid 2x2 · rows 1/2",
+                 "/         filter by name, Esc clears",
+                 "E / C     expand / collapse all folders",
+                 "", "drag pane borders in cmux to resize.", "any key to close"]
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        for i, ln in enumerate(lines[:h - 1]):
+            self.scr.addstr(i, 0, clip(ln, w - 1))
+        self.scr.refresh()
+        self.scr.timeout(-1)
+        self.scr.getch()
+        self.scr.timeout(500)
+
+    # -- input
+    def on_key(self, k):
+        rows = self.rows
+        row = rows[self.cursor] if rows and self.cursor < len(rows) else None
+        if self.filtering:
+            if k in ("\x1b",):
+                self.filter, self.filtering = "", False
+            elif k in ("\n", "\r", curses.KEY_ENTER):
+                self.filtering = False
+            elif k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                self.filter = self.filter[:-1]
+            elif isinstance(k, str) and k.isprintable():
+                self.filter += k
+                self.cursor = 0
+            return
+        if k in ("j", curses.KEY_DOWN):
+            self.cursor += 1
+        elif k in ("k", curses.KEY_UP):
+            self.cursor -= 1
+        elif k in (curses.KEY_NPAGE, "\x06"):
+            self.cursor += 10
+        elif k in (curses.KEY_PPAGE, "\x02"):
+            self.cursor -= 10
+        elif k == "g":
+            self.cursor = 0
+        elif k == "G":
+            self.cursor = len(rows) - 1
+        elif k in ("\n", "\r", curses.KEY_ENTER, " ", curses.KEY_LEFT, curses.KEY_RIGHT):
+            if row and row["kind"] == "folder":
+                if k == curses.KEY_LEFT and not row["open"] or k == curses.KEY_RIGHT and row["open"]:
+                    return
+                if not self.filter:
+                    self.toggle(row["path"])
+            elif row and k in ("\n", "\r", curses.KEY_ENTER):
+                self.put(row["name"], focus=True)
+        elif isinstance(k, str) and k in "1234":
+            i = int(k) - 1
+            if i < slot_count(self.st):
+                self.st["active"] = i
+                self.save()
+        elif k == "x":
+            assign(self.host, self.tab, self.st["active"], "")
+            self.reload_state()
+        elif k == "l":
+            self.cycle_layout(1)
+        elif k == "L":
+            self.cycle_layout(-1)
+        elif k == "/":
+            self.filtering, self.filter = True, ""
+        elif k == "\x1b":
+            self.filter = ""
+        elif k == "E":
+            self.st["open"] = sorted(r["path"] for r in flatten((self.data or {}).get("tree") or {}, lambda p: True, ""))
+            self.st["open"] = [p for p in self.st["open"] if p]
+            self.save()
+        elif k == "C":
+            self.st["open"] = []
+            self.save()
+        elif k == "?":
+            self.help()
+        elif k == curses.KEY_MOUSE:
+            self.on_mouse()
+
+    def on_mouse(self):
+        try:
+            _, x, y, _, bstate = curses.getmouse()
+        except curses.error:
+            return
+        if bstate & getattr(curses, "BUTTON4_PRESSED", 0):
+            self.cursor -= 3
+            return
+        if bstate & getattr(curses, "BUTTON5_PRESSED", 1 << 21):
+            self.cursor += 3
+            return
+        if not bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_RELEASED):
+            return
+        h, w = self.scr.getmaxyx()
+        n_slots = slot_count(self.st)
+        if y == 0 and x >= w - 1 - len(self.st["layout"]) - 8:
+            self.cycle_layout(1)
+            return
+        if y >= h - n_slots:
+            self.st["active"] = y - (h - n_slots)
+            self.save()
+            return
+        i = self.top + y - 2
+        if y >= 2 and 0 <= i < len(self.rows):
+            self.cursor = i
+            row = self.rows[i]
+            if row["kind"] == "folder":
+                if not self.filter:
+                    self.toggle(row["path"])
+            elif bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
+                self.put(row["name"], focus=False)
+
+    def run(self):
+        last_beat = 0
+        self.scr.timeout(500)
+        while True:
+            got = False
+            while True:
+                try:
+                    self.data = self.stream.q.get_nowait()
+                    got = True
+                except queue.Empty:
+                    break
+            if got:
+                try:
+                    self.cache.write_text(json.dumps(self.data, ensure_ascii=False))
+                except OSError:
+                    pass
+            if time.time() - last_beat > 5:
+                (self.rt / "heartbeat").touch()
+                last_beat = time.time()
+            self.reload_state()
+            self.draw()
+            try:
+                k = self.scr.get_wch()
+            except curses.error:
+                continue
+            self.on_key(k)
+
+
+C = {}
+
+
+def cmd_tree(a):
+    locale.setlocale(locale.LC_ALL, "")
+    os.environ.setdefault("ESCDELAY", "25")
+
+    def main(scr):
+        curses.curs_set(0)
+        curses.use_default_colors()
+        for i, fg in enumerate((32, 172, 244, 34), start=1):
+            curses.init_pair(i, fg if curses.COLORS >= 256 else -1, -1)
+        C.update(folder=curses.color_pair(1), warn=curses.color_pair(2), dim=curses.color_pair(3),
+                 ok=curses.color_pair(4), cursor=curses.A_REVERSE)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS)
+        curses.mouseinterval(0)
+        Picker(scr, a.host, a.tab).run()
+
+    while True:
+        try:
+            curses.wrapper(main)
+        except KeyboardInterrupt:
+            pass
+        except Exception as e:  # keep the pane alive; show why and retry
+            print(f"tree crashed: {e!r}; restarting in 3s", flush=True)
+            time.sleep(3)
+
+
+# ------------------------------------------------------------------ bar ---
+
+def human(n):
+    for unit, size in (("B", 1e9), ("M", 1e6), ("k", 1e3)):
+        if n >= size:
+            return f"{n / size:.2f}{unit}" if unit == "B" else f"{n / size:.1f}{unit}"
+    return str(int(n))
+
+
+def gauge(frac, width=10):
+    frac = max(0.0, min(1.0, frac))
+    full = int(round(frac * width))
+    color = "31" if frac > 0.9 else "33" if frac > 0.75 else "32"
+    return f"\033[{color}m{'█' * full}\033[2m{'░' * (width - full)}\033[0m"
+
+
+def render_bar(host, st, data, online, err):
+    cols = os.get_terminal_size().columns if sys.stdout.isatty() else 120
+    out = []
+    if not data:
+        out.append(f"\033[1m{host}\033[0m \033[33m{'connecting…' if not err else 'offline: ' + err}\033[0m")
+    else:
+        dot = "\033[32m●\033[0m" if online else "\033[31m✕ offline\033[0m"
+        cpu, mem = data.get("cpu", 0.0), data.get("mem", {})
+        parts = [f"\033[1m{host}\033[0m {dot}",
+                 f"CPU {gauge(cpu, 6)} {cpu * 100:3.0f}% \033[2mld {data.get('load', 0):.0f}/{data.get('ncpu', '?')}\033[0m"]
+        if mem:
+            used = 1 - mem["avail"] / mem["total"]
+            parts.append(f"MEM {gauge(used, 6)} {used * 100:3.0f}% \033[2m{(mem['total'] - mem['avail']) / 2**30:.0f}/{mem['total'] / 2**30:.0f}G\033[0m")
+        for d in data.get("disks", []):
+            used = 1 - d["free"] / d["total"] if d["total"] else 0
+            parts.append(f"{d['path']} {gauge(used, 6)} {used * 100:3.0f}% \033[2m{d['free'] / 2**40:.1f}T free\033[0m")
+        out.append("  ".join(parts))
+        u = data.get("usage") or {}
+        if u:
+            tot = u["input"] + u["output"] + u["cache_write"] + u["cache_read"]
+            line = (f"\033[1mCC today\033[0m {human(tot)} tok  \033[2min\033[0m {human(u['input'])} "
+                    f"\033[2mout\033[0m {human(u['output'])} \033[2mcache-w\033[0m {human(u['cache_write'])} "
+                    f"\033[2mcache-r\033[0m {human(u['cache_read'])}  \033[2m{u.get('messages', 0)} msgs\033[0m")
+            models = sorted((u.get("models") or {}).items(), key=lambda kv: -kv[1])
+            if models and tot:
+                line += "  " + " ".join(f"\033[2m{m.replace('claude-', '')}\033[0m {v / tot * 100:.0f}%" for m, v in models[:3])
+            cc = data.get("ccusage") or {}
+            if cc.get("cost") is not None:
+                mins = int((time.time() - cc.get("at", time.time())) / 60)
+                line += f"  \033[1m${cc['cost']:.2f}\033[0m \033[2m(ccusage {mins}m ago)\033[0m"
+            elif cc.get("running"):
+                line += "  \033[2m$ … ccusage running\033[0m"
+            out.append(line)
+        elif data.get("usage_pending"):
+            out.append("\033[2mCC today: scanning ~/.claude/projects …\033[0m")
+    n = slot_count(st)
+    slots = " │ ".join(f"{i + 1} {st['slots'][i] or '—'}" for i in range(n))
+    out.append(f"\033[2m{slots}   ·   {st['layout']} {LAYOUTS[st['layout']][1]}   ·   {time.strftime('%H:%M:%S')}\033[0m")
+    return [clip_ansi(ln, cols) for ln in out]
+
+
+def clip_ansi(line, cols):
+    """Truncate to `cols` visible cells, keeping ANSI escapes intact."""
+    out, w, i = [], 0, 0
+    while i < len(line):
+        if line[i] == "\033":
+            j = line.find("m", i)
+            out.append(line[i:j + 1])
+            i = j + 1
+            continue
+        cw = 2 if unicodedata.east_asian_width(line[i]) in "WF" else 1
+        if w + cw > cols:
+            break
+        out.append(line[i])
+        w += cw
+        i += 1
+    return "".join(out) + "\033[0m"
+
+
+def cmd_bar(a):
+    rt = runtime_dir(a.host, a.tab)
+    stream = Stream(a.host, "stats")
+    data = None
+    try:
+        data = json.loads((rt / "stats.json").read_text())
+    except (OSError, ValueError):
+        pass
+    sys.stdout.write("\033[?25l")
+    last_save = 0
+    while True:
+        try:
+            data = stream.q.get(timeout=5)
+            while True:
+                data = stream.q.get_nowait()
+        except queue.Empty:
+            pass
+        if data and time.time() - last_save > 60:
+            try:
+                (rt / "stats.json").write_text(json.dumps(data))
+            except OSError:
+                pass
+            last_save = time.time()
+        st = load_state(a.host, a.tab)
+        lines = render_bar(a.host, st, data, stream.online(30), stream.error)
+        sys.stdout.write("\033[H" + "".join(ln + "\033[K\n" for ln in lines) + "\033[J")
+        sys.stdout.flush()
+
+
+# --------------------------------------------------------------- feeder ---
+
+def stats_feed(data, online):
+    if not data:
+        return {"online": False}
+    out = {"online": online}
+    out["cpu"] = data.get("cpu", 0.0)
+    out["cpuText"] = f"{out['cpu'] * 100:3.0f}%  ld {data.get('load', 0):.0f}/{data.get('ncpu', '?')}"
+    mem = data.get("mem") or {}
+    if mem.get("total"):
+        out["mem"] = 1 - mem["avail"] / mem["total"]
+        out["memText"] = f"{out['mem'] * 100:3.0f}%  {(mem['total'] - mem['avail']) / 2**30:.0f}/{mem['total'] / 2**30:.0f}G"
+    disks = data.get("disks") or []
+    if disks and disks[0]["total"]:
+        d = disks[0]
+        out["disk"] = 1 - d["free"] / d["total"]
+        out["diskText"] = f"{out['disk'] * 100:3.0f}%  {d['free'] / 2**40:.1f}T free"
+    u = data.get("usage") or {}
+    if u:
+        tot = u["input"] + u["output"] + u["cache_write"] + u["cache_read"]
+        models = sorted((u.get("models") or {}).items(), key=lambda kv: -kv[1])
+        mix = "  ".join(f"{m.replace('claude-', '')} {v / tot * 100:.0f}%" for m, v in models[:3]) if tot else ""
+        out["tokens"] = (f"{human(tot)} tok · in {human(u['input'])} · out {human(u['output'])} · "
+                         f"cache-w {human(u['cache_write'])} · cache-r {human(u['cache_read'])} · "
+                         f"{u.get('messages', 0)} msgs   {mix}")
+    elif data.get("usage_pending"):
+        out["tokens"] = "scanning…"
+    cc = data.get("ccusage") or {}
+    if cc.get("cost") is not None:
+        out["cost"] = f"${cc['cost']:.2f}"
+        out["costNote"] = f"(ccusage {int((time.time() - cc.get('at', time.time())) / 60)}m ago)"
+    elif cc.get("running"):
+        out["costNote"] = "($ … ccusage running)"
+    return out
+
+
+def tree_feed(tree_data, st, now):
+    tree = (tree_data or {}).get("tree") or {}
+    n_slots = slot_count(st)
+    slot_of = {name: i + 1 for i, name in enumerate(st["slots"][:n_slots]) if name}
+    rows = []
+    for r in flatten(tree, lambda p: p in st["open"], "")[:400]:
+        if r["kind"] == "folder":
+            rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"], "name": r["name"],
+                         "path": r["path"], "count": r["count"], "open": r["open"],
+                         "ungrouped": r["name"] == UNGROUPED})
+        else:
+            s = r["s"]
+            idle = max(0, now - s["activity"])
+            rows.append({"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
+                         "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
+                         "slot": slot_of.get(r["name"], 0)})
+    return rows
+
+
+def cmd_feeder(a):
+    host, tab = a.host, a.tab
+    rt = runtime_dir(host, tab)
+    pidfile = rt / "feeder.pid"
+    if pid_alive(pidfile):
+        return
+    pidfile.write_text(str(os.getpid()))
+    tree = Stream(host, "tree", TREE_SCRIPT)
+    stats = Stream(host, "stats")
+    actions = queue.Queue()
+
+    def listen():
+        while True:
+            try:
+                p = subprocess.Popen([cmux_bin(), "events", "--name", "sidebar.feed.action", "--reconnect",
+                                      "--no-ack", "--no-heartbeat"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                for line in p.stdout:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    payload = ev.get("payload") or {}
+                    if payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
+                        actions.put(payload["value"])
+                p.wait()
+            except OSError:
+                pass
+            time.sleep(3)
+
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        tree_data = json.loads((rt / "tree.json").read_text())
+    except (OSError, ValueError):
+        tree_data = None
+    stats_data, last_sent, last_push, failures = None, None, 0.0, 0
+
+    def handle(action):
+        verb, _, arg = action.partition(":")
+        st = load_state(host, tab)
+        if verb == "put" and arg:
+            assign(host, tab, st["active"], arg)
+            try:
+                cmux_bg("focus-panel", "--panel", (rt / f"slot{st['active']}.surface").read_text().strip())
+            except OSError:
+                pass
+        elif verb == "putin":
+            i, _, name = arg.partition(":")
+            if i.isdigit() and int(i) < slot_count(st) and name:
+                assign(host, tab, int(i), name)
+        elif verb == "slot" and arg.isdigit() and int(arg) < slot_count(st):
+            st["active"] = int(arg)
+            save_state(host, tab, st)
+        elif verb == "clear" and arg.isdigit():
+            assign(host, tab, int(arg), "")
+        elif verb == "toggle" and arg:
+            o = set(st["open"])
+            o.symmetric_difference_update({arg})
+            st["open"] = sorted(o)
+            save_state(host, tab, st)
+        elif verb in ("expand", "collapse"):
+            st["open"] = ([r["path"] for r in flatten((tree_data or {}).get("tree") or {}, lambda p: True, "")
+                           if r["kind"] == "folder"] if verb == "expand" else [])
+            save_state(host, tab, st)
+        elif verb == "layout":
+            names = list(LAYOUTS)
+            new = names[(names.index(st["layout"]) + 1) % len(names)] if arg == "next" else arg
+            if new in LAYOUTS and new != st["layout"]:
+                st["layout"] = new
+                st["active"] = min(st["active"], slot_count(st) - 1)
+                save_state(host, tab, st)
+                spawn_rebuild(host, tab)
+
+    while True:
+        while True:
+            try:
+                tree_data = tree.q.get_nowait()
+            except queue.Empty:
+                break
+        while True:
+            try:
+                stats_data = stats.q.get_nowait()
+            except queue.Empty:
+                break
+        while True:
+            try:
+                handle(actions.get_nowait())
+            except queue.Empty:
+                break
+        st = load_state(host, tab)
+        n_slots = slot_count(st)
+        now = (tree_data or {}).get("now", int(time.time()))
+        feed = {
+            "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
+            "error": "" if tree.online() else tree.error, "layout": st["layout"],
+            "sketch": LAYOUTS[st["layout"]][1], "active": st["active"],
+            "slots": [{"i": i, "name": st["slots"][i], "active": i == st["active"]} for i in range(n_slots)],
+            "rows": tree_feed(tree_data, st, now),
+            "stats": stats_feed(stats_data, stats.online(30)),
+        }
+        # Push on change, and every 20s regardless so a relaunched cmux refills quickly.
+        if feed != last_sent or time.time() - last_push > 20:
+            if cmux_rpc("sidebar.feed.set", {"key": FEED_KEY, "value": feed}):
+                last_sent, last_push, failures = feed, time.time(), 0
+            else:
+                failures += 1
+                if failures > 360:  # cmux gone for ~3 minutes: stop; `cockpit up` restarts us
+                    return
+        if tree_data and time.time() - last_push < 1:
+            try:
+                (rt / "tree.json").write_text(json.dumps(tree_data, ensure_ascii=False))
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+
+def cmd_down(a):
+    """Hide the native status bar, drop the feed, stop the feeder. Leaves the workspace."""
+    rt = runtime_dir(a.host, a.tab)
+    try:
+        os.kill(int((rt / "feeder.pid").read_text()), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+    cmux_rpc("sidebar.statusbar.set", {"name": ""})
+    cmux_rpc("sidebar.feed.clear", {"key": FEED_KEY})
+    print("status bar hidden; pick the normal sidebar again from the sidebar button's right-click menu")
+
+
+# --------------------------------------------------------- remote side ----
+
+REMOTE = r'''
+import datetime, importlib.util, json, os, re, subprocess, sys, time
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(HOME, ".cache", "cmux-cockpit")
+os.makedirs(CACHE, exist_ok=True)
+import threading
+def _watch_stdin():
+    try:
+        while sys.stdin.buffer.read(4096):
+            pass
+    except OSError:
+        pass
+    os._exit(0)
+threading.Thread(target=_watch_stdin, daemon=True).start()
+FMT = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}"
+
+def emit(obj):
+    try:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError):
+        os._exit(0)
+
+def tree_loop(script):
+    script = os.path.expanduser(script)
+    mod = None
+    if os.path.exists(script):
+        try:
+            spec = importlib.util.spec_from_file_location("tmux_tree", script)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:
+            mod = None
+    conf = os.path.join(os.path.dirname(script), "tmux-groups.conf")
+    groups, conf_m = [], None
+    while True:
+        try:
+            m = os.stat(conf).st_mtime
+            if mod and m != conf_m:
+                from pathlib import Path
+                groups, conf_m = mod.load_groups(Path(conf)), m
+        except OSError:
+            pass
+        r = subprocess.run(["tmux", "list-sessions", "-F", FMT], capture_output=True, text=True)
+        rows = [l.split("\t") for l in r.stdout.splitlines() if l.count("\t") == 3] if r.returncode == 0 else []
+        if mod:
+            tree = mod.build_tree(rows, groups)
+        else:
+            tree = {"children": {}, "sessions": [
+                {"name": n, "windows": int(w), "attached": int(a) > 0, "activity": int(t)} for n, w, a, t in rows]}
+        emit({"tree": tree, "n": len(rows), "now": int(time.time())})
+        time.sleep(3)
+
+TS = re.compile(rb'"timestamp":"([^"]+)"')
+
+class Usage:
+    def __init__(self):
+        self.day = None
+
+    def reset(self, day):
+        self.day = day
+        midnight = datetime.datetime.combine(day, datetime.time()).astimezone()
+        self.cut = midnight.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S").encode()
+        self.cut_epoch = midnight.timestamp()
+        self.offsets, self.seen = {}, set()
+        self.t = {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0, "messages": 0, "models": {}}
+
+    def first_ts(self, f):
+        for _ in range(200):
+            line = f.readline()
+            if not line:
+                return None
+            m = TS.search(line)
+            if m:
+                return m.group(1)
+        return None
+
+    def start_offset(self, path, size):
+        # Logs are append-only and chronological: binary-search the first line from today.
+        lo, hi = 0, size
+        with open(path, "rb") as f:
+            while hi - lo > 1 << 18:
+                mid = (lo + hi) // 2
+                f.seek(mid)
+                f.readline()
+                ts = self.first_ts(f)
+                if ts is None or ts >= self.cut:
+                    hi = mid
+                else:
+                    lo = mid
+        return lo
+
+    def scan(self):
+        day = datetime.date.today()
+        if day != self.day:
+            self.reset(day)
+        roots = [os.path.join(HOME, ".claude", "projects"), os.path.join(HOME, ".config", "claude", "projects")]
+        for root in roots:
+            for dirpath, _, files in os.walk(root):
+                for fn in files:
+                    if fn.endswith(".jsonl"):
+                        self.scan_file(os.path.join(dirpath, fn))
+
+    def scan_file(self, path):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        if st.st_mtime < self.cut_epoch:
+            return
+        off = self.offsets.get(path)
+        if off is None:
+            off = self.start_offset(path, st.st_size)
+        if st.st_size <= off:
+            self.offsets[path] = min(off, st.st_size)
+            return
+        with open(path, "rb") as f:
+            f.seek(off)
+            if off:
+                f.seek(off - 1)
+                if f.read(1) != b"\n":
+                    f.readline()
+                off = f.tell()
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                off += len(line)
+                if b'"usage"' not in line:
+                    continue
+                m = TS.search(line)
+                if not m or m.group(1) < self.cut:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                msg = obj.get("message") or {}
+                u = msg.get("usage")
+                if not isinstance(u, dict):
+                    continue
+                key = (msg.get("id"), obj.get("requestId"))
+                if key[0] and key in self.seen:
+                    continue
+                self.seen.add(key)
+                t = self.t
+                t["input"] += u.get("input_tokens") or 0
+                t["output"] += u.get("output_tokens") or 0
+                t["cache_write"] += u.get("cache_creation_input_tokens") or 0
+                t["cache_read"] += u.get("cache_read_input_tokens") or 0
+                t["messages"] += 1
+                model = msg.get("model") or "?"
+                if model != "<synthetic>":
+                    t["models"][model] = t["models"].get(model, 0) + sum(
+                        (u.get(k) or 0) for k in ("input_tokens", "output_tokens",
+                                                   "cache_creation_input_tokens", "cache_read_input_tokens"))
+        self.offsets[path] = off
+
+CC_FILE = os.path.join(CACHE, "ccusage-today.json")
+CC_PID = os.path.join(CACHE, "ccusage.pid")
+
+def ccusage_status():
+    out = {}
+    try:
+        pid = int(open(CC_PID).read())
+        os.kill(pid, 0)
+        out["running"] = True
+    except (OSError, ValueError):
+        out["running"] = False
+    try:
+        st = os.stat(CC_FILE)
+        data = json.load(open(CC_FILE))
+        today = datetime.date.today().isoformat()
+        for d in data.get("daily", []):
+            if d.get("date", d.get("period", "")) [:10] == today:
+                out["cost"] = d.get("totalCost")
+        out["at"] = st.st_mtime
+    except (OSError, ValueError):
+        pass
+    return out
+
+def ccusage_refresh(every=1800):
+    s = ccusage_status()
+    if s["running"] or time.time() - s.get("at", 0) < every:
+        return
+    bins = [os.path.join(HOME, ".npm-global", "bin", "ccusage")]
+    exe = next((b for b in bins if os.access(b, os.X_OK)), None)
+    if not exe:
+        from shutil import which
+        exe = which("ccusage")
+    if not exe:
+        return
+    since = datetime.date.today().strftime("%Y%m%d")
+    tmp = CC_FILE + ".tmp"
+    cmd = "nice -n 19 %s daily --json --offline --since %s > %s && mv %s %s" % (exe, since, tmp, tmp, CC_FILE)
+    env = dict(os.environ)
+    env["PATH"] = os.path.dirname(exe) + ":" + env.get("PATH", "")
+    p = subprocess.Popen(["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+    open(CC_PID, "w").write(str(p.pid))
+
+def cpu_sample():
+    with open("/proc/stat") as f:
+        v = [int(x) for x in f.readline().split()[1:]]
+    idle = v[3] + (v[4] if len(v) > 4 else 0)
+    return sum(v), idle
+
+def stats_loop():
+    usage = Usage()
+    prev = cpu_sample()
+    time.sleep(1)
+    last_scan = 0
+    disks, seen = [], set()
+    for p in ("/", HOME):
+        try:
+            dev = os.stat(p).st_dev
+        except OSError:
+            continue
+        if dev not in seen:
+            seen.add(dev)
+            disks.append(p)
+    first = True
+    while True:
+        out = {"ncpu": os.cpu_count(), "load": os.getloadavg()[0]}
+        cur = cpu_sample()
+        dt, di = cur[0] - prev[0], cur[1] - prev[1]
+        out["cpu"] = (1 - di / dt) if dt else 0.0
+        prev = cur
+        mi = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mi[k] = int(v.split()[0]) * 1024
+        out["mem"] = {"total": mi.get("MemTotal", 1), "avail": mi.get("MemAvailable", 0)}
+        out["disks"] = []
+        for p in disks:
+            s = os.statvfs(p)
+            out["disks"].append({"path": p, "total": s.f_blocks * s.f_frsize, "free": s.f_bavail * s.f_frsize})
+        if first:
+            out["usage_pending"] = True
+            emit(out)
+            first = False
+        if time.time() - last_scan > 30:
+            try:
+                usage.scan()
+            except Exception as e:
+                out["usage_error"] = repr(e)[:200]
+            last_scan = time.time()
+            try:
+                ccusage_refresh()
+            except Exception:
+                pass
+        if usage.day:
+            out["usage"] = usage.t
+        out["ccusage"] = ccusage_status()
+        emit(out)
+        time.sleep(10)
+
+mode = sys.argv[1]
+if mode == "tree":
+    tree_loop(sys.argv[2])
+elif mode == "stats":
+    stats_loop()
+'''
+
+
+# ------------------------------------------------------------------ main --
+
+def main():
+    ap = argparse.ArgumentParser(prog="cmux-cockpit", description=__doc__.split("\n\n")[0])
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--host", default=DEFAULT_HOST)
+    common.add_argument("--tab", default="main", help="independent cockpit (own workspace + state)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("up", parents=[common], help="open or rebuild the cockpit workspace")
+    p.add_argument("--layout", choices=list(LAYOUTS))
+    p.add_argument("--rebuild", action="store_true")
+    p.add_argument("--quiet", action="store_true")
+    p.add_argument("--classic", action="store_true", help="tree and status as panes, not cmux sidebar/status bar")
+    p.add_argument("--native", action="store_true", help="undo --classic")
+    p.set_defaults(fn=cmd_up)
+    p = sub.add_parser("down", parents=[common], help="hide the native status bar and stop the feeder")
+    p.set_defaults(fn=cmd_down)
+    p = sub.add_parser("feeder", parents=[common])
+    p.set_defaults(fn=cmd_feeder)
+    p = sub.add_parser("layout", parents=[common], help="switch layout preset and rebuild")
+    p.add_argument("layout", choices=list(LAYOUTS))
+    p.set_defaults(fn=cmd_layout)
+    p = sub.add_parser("put", parents=[common], help="put SESSION into SLOT (1-4)")
+    p.add_argument("slot")
+    p.add_argument("session")
+    p.set_defaults(fn=cmd_put)
+    p = sub.add_parser("status", parents=[common])
+    p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("tree", parents=[common])
+    p.set_defaults(fn=cmd_tree)
+    p = sub.add_parser("slot", parents=[common])
+    p.add_argument("index")
+    p.set_defaults(fn=cmd_slot)
+    p = sub.add_parser("bar", parents=[common])
+    p.set_defaults(fn=cmd_bar)
+    a = ap.parse_args()
+    if a.cmd in ("slot",):
+        surface = os.environ.get("CMUX_PANEL_ID") or os.environ.get("CMUX_SURFACE_ID")
+        if surface:
+            (runtime_dir(a.host, a.tab) / f"slot{a.index}.surface").write_text(surface)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+# cmux-cockpit
+
+One cmux workspace for living on a remote dev box (default `dev02`):
+
+- **left**: the `tls` tree (folders from `tmux-groups.conf`, via the remote `tmux-tree.py`)
+- **right**: 1-4 slots, each attached to a remote tmux session, in a preset layout
+  (`single` 1, `cols` 1|2, `stack` 1|2/3, `grid` 2x2, `rows` 1/2)
+- **bottom**: host CPU/MEM/disk and today's Claude Code tokens (+ ccusage cost)
+
+```sh
+cockpit up                 # open (or focus) the cockpit; rebuilds if its panes are dead
+cockpit up --layout grid   # switch layout
+cockpit put 2 miles        # put a session into slot 2
+cockpit up --tab eval      # a second, independent cockpit
+```
+
+**Native mode** (automatic on a cmux build from this branch): the tree renders in
+cmux's own left sidebar (`sidebars/cockpit.js`) and the metrics in a status bar
+along the window bottom (`sidebars/cockpit-status.js`); the workspace holds only
+the slots. A small background `feeder` pushes data with `sidebar.feed.set` and
+receives sidebar taps as `sidebar.feed.action` events. Click a slot to target
+it, click a session to open it there, click a folder to fold, click the layout
+label (or right-click it) to switch layouts. `cockpit down` hides the bar;
+`cockpit up --classic` forces the pane version below (used automatically on
+builds without the feed API).
+
+Classic-mode tree keys: `⏎` put the session in the ▶ slot and focus it, click = put, `1-4` pick
+the slot, `l`/`L` cycle layouts, `/` filter, `space` fold, `?` help.
+
+State (layout, slot→session, open folders) is saved in
+`~/.config/cmux-cockpit/<host>/<tab>.json` on every change. A dropped link
+reconnects on its own (one shared SSH ControlMaster, ~15s dead-link detection);
+after a cmux restart run `cockpit up` and it rebuilds from the file.
+
+Cost: ~20 MB RSS and ~0% CPU per pane locally. Remotely the token counter reads
+only bytes appended since the last scan; `ccusage` (≈50 CPU-s) runs niced at
+most every 30 min, only for the $ figure.
+
+Env: `COCKPIT_HOST`, `COCKPIT_TREE_SCRIPT`, `COCKPIT_CMUX` (cmux CLI path).
