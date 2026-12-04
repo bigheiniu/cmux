@@ -250,6 +250,12 @@ public enum ControlCommandExecutionPolicy: Sendable, Equatable {
         "sidebar.custom.reload",
         "sidebar.custom.select",
         "sidebar.custom.open",
+        // Feed pushes and sidebar-tap emits touch only a lock-guarded store
+        // and the event bus; the status-bar setter takes one v2MainSync hop.
+        "sidebar.feed.set",
+        "sidebar.feed.clear",
+        "sidebar.feed.emit",
+        "sidebar.statusbar.set",
         // Window screenshot capture waits for ScreenCaptureKit's async
         // compositor before falling back to AppKit. Keep that wait on the
         // socket worker so WebKit-backed panels can render on the main actor.

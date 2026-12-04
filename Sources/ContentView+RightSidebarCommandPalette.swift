@@ -329,7 +329,11 @@ extension ContentView {
             totalUnreadCount: totalUnreadCount,
             now: now
         )
-        return CustomSidebarDataContextBuilder().dataContext(for: snapshot)
+        var context = CustomSidebarDataContextBuilder().dataContext(for: snapshot)
+        // Values external tools pushed with `sidebar.feed.set` (always present,
+        // empty when nothing was pushed).
+        context["feeds"] = .object(CustomSidebarFeedStore.shared.snapshot())
+        return context
     }
 
 }

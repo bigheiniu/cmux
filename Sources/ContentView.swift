@@ -1877,9 +1877,14 @@ struct ContentView: View {
     }
 
     private func terminalContentWithSidebarDropOverlay(appearance: WindowAppearanceSnapshot) -> some View {
-        terminalContent(appearance: appearance)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
+        VStack(spacing: 0) {
+            terminalContent(appearance: appearance)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+            CustomStatusBarView(dataContext: { now in
+                rightSidebarCustomSidebarDataContext(now: now)
+            })
+        }
     }
 
     private func terminalContentWithRightSidebarPanel(appearance: WindowAppearanceSnapshot) -> some View {

@@ -2168,6 +2168,14 @@ class TerminalController {
             return v2Result(id: request.id, v2CustomSidebarSelect(params: request.params))
         case "sidebar.custom.open":
             return v2Result(id: request.id, v2CustomSidebarOpen(params: request.params))
+        case "sidebar.feed.set":
+            return v2Result(id: request.id, v2SidebarFeedSet(params: request.params))
+        case "sidebar.feed.clear":
+            return v2Result(id: request.id, v2SidebarFeedClear(params: request.params))
+        case "sidebar.feed.emit":
+            return v2Result(id: request.id, v2SidebarFeedEmit(params: request.params))
+        case "sidebar.statusbar.set":
+            return v2Result(id: request.id, v2SidebarStatusBarSet(params: request.params))
 #if DEBUG
         case "debug.sidebar.simulate_drag":
             return v2Result(id: request.id, v2DebugSidebarSimulateDrag(params: request.params))
