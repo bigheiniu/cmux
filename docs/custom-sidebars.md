@@ -251,6 +251,40 @@ Rules of the runtime:
   clipboard behind your back before you paste into a shell. Text is capped at 64 KB (UTF-8). It is
   write-only: there is no clipboard read. The remote renderer has no
   clipboard, so every call returns `false` there.
+- Drag onto a pane: `.dragPayload(value)` lets a view be dragged out of the
+  sidebar and dropped on a terminal pane. `value` is a string, or any
+  JSON-serializable value (it arrives JSON-encoded, so
+  `.dragPayload({ session: "main" })` arrives as `{"session":"main"}`); a
+  function makes it a live binding, and `null`/`""` turns it off. It is also
+  accepted in a props object (`HStack({ dragPayload: ... }, [...])`). The
+  payload is capped at 16 KB (UTF-8).
+  - Outside a `Reorderable`, dragging the view more than a few points starts
+    the drag; a plain click still runs `onTap`.
+  - On a `Reorderable` row, dragging up or down still reorders. Only moving
+    the pointer sideways out of the column carries the row out: the reorder
+    is cancelled (no `onMove`) and the row becomes a pane drag. Put the
+    payload on the row itself (the template's outer view).
+  - While the drag hovers a pane, cmux shows the usual drop-zone overlay
+    (center or the left/right/top/bottom edge). Dropping it creates nothing
+    and never types the payload into the terminal. cmux publishes one
+    `sidebar.pane_drop` event instead, which a script receives with
+    `cmux events --name sidebar.pane_drop`:
+
+    ```json
+    {"sidebar": "cockpit", "payload": "{\"session\":\"main\"}",
+     "workspace_id": "<uuid>", "pane_id": "<uuid>",
+     "surface_id": "<uuid or null>", "zone": "center"}
+    ```
+
+    `sidebar` is the sidebar file's base name, `zone` is one of `center`,
+    `left`, `right`, `top` or `bottom`, and `surface_id` is the target pane's
+    selected surface. The script decides what the drop means (for example
+    `surface.split` toward `zone` for an edge drop).
+  - `.onDragOut(fn)` calls `fn(payload)` when the drag leaves the sidebar.
+    It does not mean the drop landed; only the event says that.
+  - Only main workspace panes accept the drop; the Dock and tmux-mirrored
+    workspaces decline it. The remote renderer cannot start native drags, so
+    `.dragPayload` does nothing there.
 - Containment: the context has no filesystem, network, or timers, and a
   runaway evaluation is terminated by a watchdog. Errors show in the sidebar
   with a line number.
@@ -522,6 +556,10 @@ workspace order):
     }
 
 The dropped item's id and target index are sent as `workspace_id` and `index`.
+
+To drag a row out of the sidebar onto a terminal pane, use the JS sidebar's
+`.dragPayload(...)` (see [Reactive JS sidebars](#reactive-js-sidebars-js)).
+Plain `.draggable` text would be typed into the terminal instead.
 
 ## Two-column (Finder-style) example
 
