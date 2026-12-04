@@ -1,5 +1,5 @@
 // cmux-cockpit status bar: one quiet line along the window bottom.
-//   ● dev02 │ cpu ▬▬ 17%  load 22/128 │ mem ▬▬ 15% 146/987 GB │ disk ▬▬ 52% 7.1 TB free     ✦ 1.42B tok · out 3.3M · opus-5-5 95%   $756.20 4m ago
+//   ● dev02 │ cpu ▬▬ 17% load 22/128 │ mem ▬▬ 15% 146/987 GB │ disk ▬▬ 52% 7.1 TB free │ Today 1.53B tok $836 │ Month 9.8B tok $5,120      ✦ opus-5-5 95% 4m ago
 // Data: feeds.cockpit.stats, pushed by cmux-cockpit's feeder.
 
 const cockpit = () => (data.feeds() ?? {}).cockpit ?? {};
@@ -28,6 +28,15 @@ function metric(icon, frac, value, detail) {
   ]).fixedSize();
 }
 
+// "Today 1.53B tok $836"; the $ comes from ccusage (refreshed every 30 min).
+function usage(label, tok, cost) {
+  return HStack({ spacing: 5 }, [
+    Text(label).font(11).secondary(),
+    Text(() => (tok() ? `${tok()} tok` : "–")).font(11).monospaced().weight("medium"),
+    Text(() => cost() ?? "").font(11).monospaced().weight("semibold").color("#30D158"),
+  ]).fixedSize();
+}
+
 const sep = () => Rectangle().fill(TRACK).frame({ width: 1, height: 12 });
 
 sidebar(() =>
@@ -41,16 +50,14 @@ sidebar(() =>
     metric("cpu", () => st().cpu, () => st().cpuText ?? "–", () => st().loadText ?? ""),
     metric("memorychip", () => st().mem, () => st().memText ?? "–", () => st().memDetail ?? ""),
     metric("internaldrive", () => st().disk, () => st().diskText ?? "–", () => st().diskDetail ?? ""),
+    sep(),
+    usage("Today", () => st().tokShort, () => st().cost),
+    sep(),
+    usage("Month", () => st().monthTok, () => st().monthCost),
     Spacer(),
     HStack({ spacing: 6 }, [
       Image("sparkles").font(10).color("#BF5AF2"),
-      Text(() => (st().tokShort ? `${st().tokShort} tok` : st().tokens ?? "–")).font(11).monospaced().weight("medium"),
-      Text(() => (st().outShort ? `out ${st().outShort}` : "")).font(11).secondary(),
       Text(() => st().topModel ?? "").font(11).secondary(),
-    ]).fixedSize(),
-    sep(),
-    HStack({ spacing: 4 }, [
-      Text(() => st().cost ?? "").font(11).monospaced().weight("semibold"),
       Text(() => st().costNote ?? "").font(10).secondary(),
     ]).fixedSize(),
   ])

@@ -1072,6 +1072,9 @@ def stats_feed(data, online):
         out["costNote"] = f"{int((time.time() - cc.get('at', time.time())) / 60)}m ago"
     elif cc.get("running"):
         out["costNote"] = "ccusage running…"
+    if cc.get("month_tokens"):
+        out["monthTok"] = human(cc["month_tokens"])
+        out["monthCost"] = f"${cc['month_cost']:,.0f}"
     return out
 
 
@@ -1610,9 +1613,16 @@ def ccusage_status():
         st = os.stat(CC_FILE)
         data = json.load(open(CC_FILE))
         today = datetime.date.today().isoformat()
+        month = today[:7]
+        mcost, mtok = 0.0, 0
         for d in data.get("daily", []):
-            if d.get("date", d.get("period", "")) [:10] == today:
+            day = d.get("date", d.get("period", ""))[:10]
+            if day == today:
                 out["cost"] = d.get("totalCost")
+            if day[:7] == month:
+                mcost += d.get("totalCost") or 0
+                mtok += d.get("totalTokens") or 0
+        out["month_cost"], out["month_tokens"] = mcost, mtok
         out["at"] = st.st_mtime
     except (OSError, ValueError):
         pass
@@ -1629,7 +1639,7 @@ def ccusage_refresh(every=1800):
         exe = which("ccusage")
     if not exe:
         return
-    since = datetime.date.today().strftime("%Y%m%d")
+    since = datetime.date.today().replace(day=1).strftime("%Y%m%d")  # month-to-date; today is one row
     tmp = CC_FILE + ".tmp"
     cmd = "nice -n 19 %s daily --json --offline --since %s > %s && mv %s %s" % (exe, since, tmp, tmp, CC_FILE)
     env = dict(os.environ)
