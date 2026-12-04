@@ -13108,7 +13108,9 @@ struct VerticalTabsSidebar: View, Equatable {
                             now: timeline.date,
                             unreadSnapshot: unreadSnapshot
                         ),
-                        dispatch: makeCmuxSidebarActionDispatch(),
+                        dispatch: makeCmuxSidebarActionDispatch(
+                            sidebarFileURL: inMemoryTemplatePreview == nil ? customSidebarURL : nil
+                        ),
                         contentInsets: CustomSidebarContentInsets(
                             top: SidebarWorkspaceScrollInsets.workspaceList.top,
                             bottom: SidebarWorkspaceScrollInsets.workspaceList.bottom

@@ -16,6 +16,9 @@ struct PaneTransferSourceResolver {
         /// A Chief Home row: dropping it creates/focuses that conversation in a pane.
         case chiefConversation(ConversationID?)
         case rightSidebarTool(RightSidebarMode)
+        /// A custom (JS) sidebar node with `.dragPayload(...)`: dropping it on a
+        /// pane publishes `sidebar.pane_drop`; nothing is built in-app.
+        case customSidebarPayload(sidebar: String, payload: String)
         case surface
     }
 
@@ -26,6 +29,8 @@ struct PaneTransferSourceResolver {
     typealias LivenessLookup = @MainActor (UUID) -> Bool
     typealias WorkspaceMergeLookup = @MainActor (UUID) -> UUID?
     typealias ChiefConversationLookup = @MainActor (UUID) -> ConversationID?
+    typealias CustomSidebarPayloadLookup = @MainActor (UUID) -> CustomSidebarPaneDragEntry?
+    typealias CustomSidebarPayloadDiscard = @MainActor (UUID) -> Void
     /// Outer nil means ordinary source; inner nil means canonical default Chief.
     typealias CanonicalChiefLookup = @MainActor (UUID) -> ConversationID??
 
@@ -37,6 +42,8 @@ struct PaneTransferSourceResolver {
     private let workspaceMerge: WorkspaceMergeLookup
     private let chiefConversation: ChiefConversationLookup
     private let canonicalChief: CanonicalChiefLookup
+    private let customSidebarPayload: CustomSidebarPayloadLookup
+    private let discardCustomSidebarPayload: CustomSidebarPayloadDiscard
 
     init(
         vaultSessionRegistry: @escaping VaultSessionRegistry = {
@@ -74,6 +81,12 @@ struct PaneTransferSourceResolver {
                 return .some(chief.conversationID)
             }
             return nil
+        },
+        customSidebarPayload: @escaping CustomSidebarPayloadLookup = { id in
+            CustomSidebarPaneDragRegistry.shared.entry(id: id)
+        },
+        discardCustomSidebarPayload: @escaping CustomSidebarPayloadDiscard = { id in
+            CustomSidebarPaneDragRegistry.shared.discard(id: id)
         }
     ) {
         self.vaultSessionRegistry = vaultSessionRegistry
@@ -84,6 +97,8 @@ struct PaneTransferSourceResolver {
         self.workspaceMerge = workspaceMerge
         self.chiefConversation = chiefConversation
         self.canonicalChief = canonicalChief
+        self.customSidebarPayload = customSidebarPayload
+        self.discardCustomSidebarPayload = discardCustomSidebarPayload
     }
 
     /// Resolves only an opaque live Bonsplit capability into one transfer model.
@@ -131,6 +146,9 @@ struct PaneTransferSourceResolver {
         }
         if let entry = filePreview(id) { return .filePreview(entry) }
         if let group = surfaceResource(id) { return .surfaceResources(group) }
+        if let entry = customSidebarPayload(id) {
+            return .customSidebarPayload(sidebar: entry.sidebar, payload: entry.payload)
+        }
         if let conversation = canonicalChief(id) { return .chiefConversation(conversation) }
         if let workspaceId = workspaceMerge(id) { return .workspaceMerge(workspaceId) }
         if chiefConversation(id) != nil || ChiefPaneDragRegistry.shared.contains(id) {
@@ -154,6 +172,8 @@ struct PaneTransferSourceResolver {
         case .chiefConversation:
             ChiefPaneDragRegistry.shared.discard(id)
             WorkspaceMergeDragRegistry.shared.discard(id: id)
+        case .customSidebarPayload:
+            discardCustomSidebarPayload(id)
         case .surface, .rightSidebarTool:
             break
         }
@@ -172,7 +192,7 @@ struct PaneTransferSourceResolver {
         switch source {
         case .surface, .rightSidebarTool:
             tabTransferRegistry()?.finish(from: pasteboard)
-        case .chiefConversation:
+        case .chiefConversation, .customSidebarPayload:
             finish(source, id: id)
             tabTransferRegistry()?.finish(from: pasteboard)
         case .vaultSession, .filePreview, .surfaceResources, .workspaceMerge:

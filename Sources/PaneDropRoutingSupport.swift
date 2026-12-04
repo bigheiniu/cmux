@@ -165,6 +165,36 @@ enum PaneDropRouting {
         }
     }
 
+    /// The inverse of ``destination(targetPane:zone:)``: the zone a Bonsplit
+    /// destination was built from, for handlers that only receive the
+    /// destination (the SwiftUI drop path) but report a zone.
+    static func zone(
+        for destination: BonsplitController.ExternalTabDropRequest.Destination
+    ) -> DropZone {
+        switch destination {
+        case .insert:
+            return .center
+        case .split(_, let orientation, let insertFirst):
+            switch orientation {
+            case .horizontal:
+                return insertFirst ? .left : .right
+            case .vertical:
+                return insertFirst ? .top : .bottom
+            }
+        }
+    }
+
+    /// The wire name of a zone in events and socket payloads.
+    static func wireName(for zone: DropZone) -> String {
+        switch zone {
+        case .center: return "center"
+        case .left: return "left"
+        case .right: return "right"
+        case .top: return "top"
+        case .bottom: return "bottom"
+        }
+    }
+
     static func overlayFrame(for zone: DropZone, in size: CGSize, topChromeHeight: CGFloat = 0) -> CGRect {
         overlayFrame(
             for: zone,

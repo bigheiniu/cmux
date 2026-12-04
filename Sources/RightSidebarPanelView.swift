@@ -507,7 +507,7 @@ struct RightSidebarPanelView: View {
                 CustomSidebarSurface(
                     fileURL: fileURL,
                     dataContext: customSidebarDataContext(timeline.date),
-                    dispatch: makeCmuxSidebarActionDispatch(),
+                    dispatch: makeCmuxSidebarActionDispatch(sidebarFileURL: fileURL),
                     contentInsets: CustomSidebarContentInsets(top: 8, bottom: 8),
                     rendersInProcess: customSidebarRenderer == .inProcess,
                     client: $customSidebarWorkerClient

@@ -30,9 +30,26 @@ private let sidebarSelectCoalescer = SidebarSelectCoalescer()
 /// socket CLI uses); `log` is a debug-only no-op for now. JS sidebars'
 /// gesture-gated `clipboard.write` goes through the same plain-text pasteboard
 /// helper as the built-in Copy Workspace ID / Link commands.
+///
+/// `sidebarFileURL` names the sidebar for `.dragPayload` drags: a drop on a
+/// pane publishes `sidebar.pane_drop` with `sidebar` set to the file's base
+/// name (`cockpit` for `cockpit.js`). Without it, drag-out stays inert.
 @MainActor
-func makeCmuxSidebarActionDispatch() -> SidebarActionDispatch {
-    SidebarActionDispatch(run: { action in
+func makeCmuxSidebarActionDispatch(sidebarFileURL: URL? = nil) -> SidebarActionDispatch {
+    var beginPayloadDrag: SidebarActionDispatch.BeginPayloadDrag?
+    if let sidebarName = sidebarFileURL?.deletingPathExtension().lastPathComponent, !sidebarName.isEmpty {
+        beginPayloadDrag = { @MainActor @Sendable payload, sourceView, event, frame, image in
+            CustomSidebarPaneDrag.begin(
+                sidebar: sidebarName,
+                payload: payload,
+                from: sourceView,
+                event: event,
+                frame: frame,
+                image: image
+            )
+        }
+    }
+    return SidebarActionDispatch(run: { action in
         // Capture the controller on the main actor, then run the whole command
         // sequence on the serial worker queue so the commands keep their authored
         // order. handleSocketLine runs worker-lane methods (browser JS, waits) on
@@ -88,5 +105,5 @@ func makeCmuxSidebarActionDispatch() -> SidebarActionDispatch {
         }
     }, writeClipboard: { text in
         WorkspaceSurfaceIdentifierClipboardText.copy(text)
-    })
+    }, beginPayloadDrag: beginPayloadDrag)
 }

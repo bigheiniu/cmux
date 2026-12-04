@@ -70,6 +70,16 @@ protocol PaneDropContainer: AnyObject {
         destination: BonsplitController.ExternalTabDropRequest.Destination
     ) -> Bool
 
+    /// Whether a custom-sidebar node payload may be dropped on this container.
+    func canPerformCustomSidebarPayloadDrop(sidebar: String) -> Bool
+    /// Reports a custom-sidebar node dropped at `destination`. The container
+    /// builds nothing; it publishes the drop for the sidebar's owner.
+    func performCustomSidebarPayloadDrop(
+        sidebar: String,
+        payload: String,
+        destination: BonsplitController.ExternalTabDropRequest.Destination
+    ) -> Bool
+
     func canPerformRightSidebarToolDrop(_ mode: RightSidebarMode) -> Bool
     func performRightSidebarToolDrop(
         _ mode: RightSidebarMode,
@@ -123,6 +133,15 @@ extension PaneDropContainer {
     ) -> Bool { false }
 
     func canPerformChiefConversationDrop(_: ConversationID?) -> Bool { false }
+
+    /// Only workspaces publish custom-sidebar drops; the Dock and tmux mirrors
+    /// decline them, which still keeps the payload out of the terminal.
+    func canPerformCustomSidebarPayloadDrop(sidebar _: String) -> Bool { false }
+    func performCustomSidebarPayloadDrop(
+        sidebar _: String,
+        payload _: String,
+        destination _: BonsplitController.ExternalTabDropRequest.Destination
+    ) -> Bool { false }
     func performChiefConversationDrop(
         _: ConversationID?,
         destination _: BonsplitController.ExternalTabDropRequest.Destination
@@ -173,6 +192,9 @@ extension PaneDropContainer {
                 && performChiefConversationDrop(conversationID, destination: request.destination)
         case .rightSidebarTool(let mode):
             handled = canPerformRightSidebarToolDrop(mode) && performRightSidebarToolDrop(mode, destination: request.destination)
+        case .customSidebarPayload(let sidebar, let payload):
+            handled = canPerformCustomSidebarPayloadDrop(sidebar: sidebar)
+                && performCustomSidebarPayloadDrop(sidebar: sidebar, payload: payload, destination: request.destination)
         case .surface:
             return nil
         }
@@ -198,6 +220,8 @@ extension PaneDropContainer {
             return canPerformChiefConversationDrop(conversationID)
         case .rightSidebarTool(let mode):
             return canPerformRightSidebarToolDrop(mode)
+        case .customSidebarPayload(let sidebar, _):
+            return canPerformCustomSidebarPayloadDrop(sidebar: sidebar)
         case .surface:
             return canPerformPortalSurfaceDrop(transfer)
         }
@@ -239,6 +263,8 @@ extension PaneDropContainer {
             return performChiefConversationDrop(conversationID, destination: destination)
         case .rightSidebarTool(let mode):
             return canPerformRightSidebarToolDrop(mode) && performRightSidebarToolDrop(mode, destination: destination)
+        case .customSidebarPayload(let sidebar, let payload):
+            return performCustomSidebarPayloadDrop(sidebar: sidebar, payload: payload, destination: destination)
         case .surface:
             return performPortalSurfaceDrop(
                 tabId: tabId,
