@@ -47,10 +47,11 @@ CONFIG_ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
 CACHE_ROOT = Path.home() / ".cache" / "cmux-cockpit"
 CM_DIR = CACHE_ROOT / "cm"
 TREE_SCRIPT = os.environ.get("COCKPIT_TREE_SCRIPT", "~/workspace/PostTrain/scripts/tmux-tree.py")
-MAX_SLOTS = 4
+AUTO_SPLIT_LIMIT = 4  # a click splits until there are this many panes, then replaces
 UNGROUPED = "未归类"
 
-# name -> (slot count, sketch). Order is the `l` cycle order.
+# Quick arrangements: name -> (pane count, sketch). Order is the cycle order.
+# Panes are otherwise free-form: split, resize and close them in cmux.
 LAYOUTS = {
     "single": (1, "1"),
     "cols": (2, "1|2"),
@@ -60,9 +61,6 @@ LAYOUTS = {
 }
 
 DEFAULT_STATE = {
-    "layout": "stack",
-    "slots": [""] * MAX_SLOTS,
-    "active": 0,
     "open": [],
     "left": 0.22,
     "bottom": 0.9,
@@ -81,36 +79,146 @@ def runtime_dir(host, tab):
     return d
 
 
+# A view's panes are a binary tree: {"leaf": id} or
+# {"split": "horizontal"|"vertical", "ratio": r, "a": node, "b": node}
+# ("horizontal" = side by side, a on the left; "vertical" = a on top).
+# `sessions` maps leaf id -> tmux session name; slot processes are keyed by leaf.
+
+def leaves(node):
+    if not node:
+        return []
+    return [node["leaf"]] if "leaf" in node else leaves(node["a"]) + leaves(node["b"])
+
+
+def shape(node):
+    return "L" if "leaf" in node else "(" + node["split"][0] + shape(node["a"]) + shape(node["b"]) + ")"
+
+
+def tsplit(direction, a, b, ratio=0.5):
+    return {"split": direction, "ratio": ratio, "a": a, "b": b}
+
+
+def arrange(name, ids):
+    H, V = "horizontal", "vertical"
+    L = lambda i: {"leaf": ids[i]}
+    return {
+        "single": lambda: L(0),
+        "cols": lambda: tsplit(H, L(0), L(1)),
+        "rows": lambda: tsplit(V, L(0), L(1)),
+        "stack": lambda: tsplit(H, L(0), tsplit(V, L(1), L(2))),
+        "grid": lambda: tsplit(V, tsplit(H, L(0), L(1)), tsplit(H, L(2), L(3))),
+    }[name]()
+
+
+def map_leaves(node, fn):
+    if "leaf" in node:
+        return {"leaf": fn(node["leaf"])}
+    return dict(node, a=map_leaves(node["a"], fn), b=map_leaves(node["b"], fn))
+
+
+def replace_leaf(node, leaf, new):
+    if "leaf" in node:
+        return new if node["leaf"] == leaf else node
+    return dict(node, a=replace_leaf(node["a"], leaf, new), b=replace_leaf(node["b"], leaf, new))
+
+
+def remove_leaf(node, leaf):
+    """The tree without `leaf` (its sibling takes the parent's place), or None."""
+    if "leaf" in node:
+        return None if node["leaf"] == leaf else node
+    a, b = remove_leaf(node["a"], leaf), remove_leaf(node["b"], leaf)
+    if a is None or b is None:
+        return a or b
+    return dict(node, a=a, b=b)
+
+
+def sketch(node):
+    n = len(leaves(node))
+    for name, (count, sk) in LAYOUTS.items():
+        if count == n and shape(arrange(name, leaves(node))) == shape(node):
+            return sk
+    return f"{n} panes"
+
+
+def new_leaf(st):
+    used = set(leaves(st.get("tree")))
+    for v in st.get("views") or []:
+        used.update(leaves(v.get("tree")))
+    n = int(st.get("next_leaf", 1) or 1)
+    while f"p{n}" in used:
+        n += 1
+    st["next_leaf"] = n + 1
+    return f"p{n}"
+
+
+VIEW_KEYS = ("tree", "sessions", "active", "mru")
+
+
+def _valid_tree(node):
+    if not isinstance(node, dict):
+        return False
+    if "leaf" in node:
+        return isinstance(node["leaf"], str)
+    return node.get("split") in ("horizontal", "vertical") and _valid_tree(node.get("a")) and _valid_tree(node.get("b"))
+
+
+def _migrate_view(st, v):
+    """Old views carried a preset `layout` plus a `slots` list; turn that into a tree."""
+    if _valid_tree(v.get("tree")):
+        v.setdefault("sessions", {})
+    else:
+        layout = v.get("layout") if v.get("layout") in LAYOUTS else "stack"
+        slots = list(v.get("slots") or [])
+        ids = [new_leaf(st) for _ in range(LAYOUTS[layout][0])]
+        v["tree"] = arrange(layout, ids)
+        v["sessions"] = {ids[i]: slots[i] for i in range(len(ids)) if i < len(slots) and slots[i]}
+        a = v.get("active", 0)
+        v["active"] = ids[min(a, len(ids) - 1)] if isinstance(a, int) else a
+    for k in ("layout", "slots"):
+        v.pop(k, None)
+    order = leaves(v["tree"])
+    v["sessions"] = {k: n for k, n in v["sessions"].items() if k in order and isinstance(n, str) and n}
+    if v.get("active") not in order:
+        v["active"] = order[0]
+    v["mru"] = [l for l in (v.get("mru") or []) if l in order]
+
+
 def load_state(host, tab):
     st = json.loads(json.dumps(DEFAULT_STATE))
     try:
         st.update(json.loads(state_path(host, tab).read_text()))
     except (OSError, ValueError):
         pass
-    st["slots"] = (list(st.get("slots") or []) + [""] * MAX_SLOTS)[:MAX_SLOTS]
-    if st.get("layout") not in LAYOUTS:
-        st["layout"] = DEFAULT_STATE["layout"]
-    st["active"] = max(0, min(int(st.get("active", 0)), slot_count(st) - 1))
-    # Views: named (layout, slots) sets. The current one is mirrored in the
-    # top-level keys every other command already uses.
     views = [v for v in (st.get("views") or []) if isinstance(v, dict) and isinstance(v.get("name"), str)]
     if not views:
-        views = [{"name": "view 1"}]
+        views = [{"name": "view 1", "layout": st.get("layout"), "slots": st.get("slots"),
+                  "active": st.get("active", 0), "tree": st.get("tree"), "sessions": st.get("sessions")}]
     st["views"] = views
     if st.get("view") not in [v["name"] for v in views]:
         st["view"] = views[0]["name"]
+    cur = next(v for v in views if v["name"] == st["view"])
+    if not _valid_tree(cur.get("tree")) and _valid_tree(st.get("tree")):
+        cur.update({k: st.get(k) for k in VIEW_KEYS})  # top-level is the newest copy of the current view
+    elif not _valid_tree(cur.get("tree")) and "layout" not in cur and st.get("layout"):
+        cur.update(layout=st.get("layout"), slots=st.get("slots"), active=st.get("active", 0))
     for v in views:
-        if v.get("layout") not in LAYOUTS:
-            v["layout"] = st["layout"] if v["name"] == st["view"] else DEFAULT_STATE["layout"]
-        v["slots"] = (list(v.get("slots") or (st["slots"] if v["name"] == st["view"] else [])) + [""] * MAX_SLOTS)[:MAX_SLOTS]
-        v["active"] = int(v.get("active", 0) or 0)
+        _migrate_view(st, v)
+    # The current view is mirrored in top-level keys, which everything else uses.
+    st.update({k: json.loads(json.dumps(cur[k])) for k in VIEW_KEYS})
+    for k in ("layout", "slots"):
+        st.pop(k, None)
     return st
 
 
 def save_state(host, tab, st):
+    order = leaves(st["tree"])
+    st["sessions"] = {k: n for k, n in st["sessions"].items() if k in order and n}
+    if st.get("active") not in order:
+        st["active"] = order[0]
+    st["mru"] = [l for l in st.get("mru") or [] if l in order]
     for v in st.get("views") or []:
         if v.get("name") == st.get("view"):
-            v.update(layout=st["layout"], slots=list(st["slots"]), active=st["active"])
+            v.update({k: json.loads(json.dumps(st[k])) for k in VIEW_KEYS})
     p = state_path(host, tab)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -119,7 +227,27 @@ def save_state(host, tab, st):
 
 
 def slot_count(st):
-    return LAYOUTS[st["layout"]][0]
+    return len(leaves(st["tree"]))
+
+
+def slot_names(st):
+    """Session per pane, in tree order (left/top first)."""
+    return [st["sessions"].get(l, "") for l in leaves(st["tree"])]
+
+
+def active_index(st):
+    order = leaves(st["tree"])
+    return order.index(st["active"]) if st["active"] in order else 0
+
+
+def set_active_index(st, i):
+    order = leaves(st["tree"])
+    if 0 <= i < len(order):
+        st["active"] = order[i]
+
+
+def touch_mru(st, leaf):
+    st["mru"] = [leaf] + [l for l in st.get("mru") or [] if l != leaf]
 
 
 def state_mtime(host, tab):
@@ -254,19 +382,20 @@ def split(direction, ratio, a, b):
     return {"direction": direction, "split": ratio, "children": [a, b]}
 
 
+def pane_title(st, leaf):
+    return st["sessions"].get(leaf) or "empty"
+
+
 def build_layout(host, tab, st, native=False):
-    slots = [pane(f"{i + 1} · {st['slots'][i] or 'empty'}", pane_cmd(host, tab, "slot", str(i)))
-             for i in range(slot_count(st))]
-    H, V = "horizontal", "vertical"
-    right = {
-        "single": lambda s: s[0],
-        "cols": lambda s: split(H, 0.5, s[0], s[1]),
-        "rows": lambda s: split(V, 0.5, s[0], s[1]),
-        "stack": lambda s: split(H, 0.5, s[0], split(V, 0.5, s[1], s[2])),
-        "grid": lambda s: split(V, 0.5, split(H, 0.5, s[0], s[1]), split(H, 0.5, s[2], s[3])),
-    }[st["layout"]](slots)
+    def emit(node):
+        if "leaf" in node:
+            return pane(pane_title(st, node["leaf"]), pane_cmd(host, tab, "slot", node["leaf"]))
+        r = min(0.9, max(0.1, float(node.get("ratio", 0.5))))
+        return split(node["split"], r, emit(node["a"]), emit(node["b"]))
+    right = emit(st["tree"])
     if native:
         return right  # tree lives in the cmux sidebar, status in the cmux status bar
+    H, V = "horizontal", "vertical"
     tree = pane(f"{host} sessions", pane_cmd(host, tab, "tree"))
     bar = pane(f"{host} status", pane_cmd(host, tab, "bar"))
     return split(V, st["bottom"], split(H, st["left"], tree, right), bar)
@@ -294,8 +423,8 @@ def pid_alive(path):
         return False
 
 
-def panes_alive(rt):
-    return any(pid_alive(rt / f"slot{i}.loop") for i in range(MAX_SLOTS))
+def panes_alive(rt, st):
+    return any(pid_alive(rt / f"{l}.loop") for l in leaves(st["tree"]))
 
 
 SIDEBAR_DIR = Path.home() / ".config" / "cmux" / "sidebars"
@@ -307,6 +436,16 @@ def native_supported():
     """True when this cmux build has the sidebar feed + status bar methods."""
     r = cmux("rpc", "system.capabilities")
     return bool(r and r.returncode == 0 and "sidebar.feed.set" in r.stdout and "sidebar.statusbar.set" in r.stdout)
+
+
+def cmux_rpc_json(method, params, timeout=5):
+    """The method's JSON result, or None."""
+    try:
+        r = subprocess.run([cmux_bin(), "rpc", method, "-"], input=json.dumps(params, ensure_ascii=False),
+                           capture_output=True, text=True, timeout=timeout)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
 
 
 def cmux_rpc(method, params, timeout=5):
@@ -343,8 +482,7 @@ def cmd_up(a):
     if a.layout:
         if a.layout not in LAYOUTS:
             raise SystemExit(f"unknown layout {a.layout!r}; pick one of {', '.join(LAYOUTS)}")
-        st["layout"] = a.layout
-        st["active"] = min(st["active"], slot_count(st) - 1)
+        apply_arrangement(st, a.layout)
         save_state(host, tab, st)
     rt = runtime_dir(host, tab)
     title = f"{host} · {tab}"
@@ -361,7 +499,7 @@ def cmd_up(a):
     if native:
         install_native_ui(st.get("bar_height", 30))
         ensure_feeder(host, tab)
-    if stored in ours and not a.rebuild and not a.layout and panes_alive(rt):
+    if stored in ours and not a.rebuild and not a.layout and panes_alive(rt, st):
         if getattr(a, "if_needed", False):
             return
         cmux("select-workspace", "--workspace", stored)
@@ -386,7 +524,7 @@ def cmd_up(a):
             cmux("close-workspace", "--force", "--workspace", u)
     if not a.quiet:
         mode = "native sidebar + status bar" if native else "classic panes"
-        print(f"cockpit {host}/{tab}: layout {st['layout']} ({LAYOUTS[st['layout']][1]}), {mode}")
+        print(f"cockpit {host}/{tab}: {sketch(st['tree'])}, {mode}")
 
 
 def spawn_rebuild(host, tab):
@@ -395,34 +533,230 @@ def spawn_rebuild(host, tab):
                      start_new_session=True)
 
 
-def assign(host, tab, slot, name):
-    """Put `name` into `slot` (swapping if it already sits in another slot); kick both panes."""
-    st = load_state(host, tab)
-    kicked = {slot}
-    if name and name in st["slots"]:
-        other = st["slots"].index(name)
-        if other == slot:
-            return st
-        st["slots"][other] = st["slots"][slot]
-        kicked.add(other)
-    st["slots"][slot] = name
-    save_state(host, tab, st)
+def apply_arrangement(st, name):
+    """Rearrange the current sessions into a preset (extra sessions are dropped)."""
+    names = [n for n in slot_names(st) if n]
+    ids = [new_leaf(st) for _ in range(LAYOUTS[name][0])]
+    st["tree"] = arrange(name, ids)
+    st["sessions"] = {ids[i]: n for i, n in enumerate(names[:len(ids)])}
+    st["active"], st["mru"] = ids[0], []
+
+
+def leaf_surface(rt, leaf):
+    try:
+        return (rt / f"{leaf}.surface").read_text().strip()
+    except OSError:
+        return ""
+
+
+def kick(host, tab, leaf_ids):
     rt = runtime_dir(host, tab)
-    for i in kicked:
+    for l in leaf_ids:
         try:
-            os.kill(int((rt / f"slot{i}.pid").read_text()), signal.SIGTERM)
+            os.kill(int((rt / f"{l}.pid").read_text()), signal.SIGTERM)
         except (OSError, ValueError):
             pass
+
+
+def assign(host, tab, leaf, name):
+    """Put `name` into pane `leaf` (swapping if it already shows in another pane); kick both."""
+    st = load_state(host, tab)
+    if leaf not in leaves(st["tree"]):
+        return st
+    s = st["sessions"]
+    kicked = {leaf}
+    if name:
+        other = next((l for l in leaves(st["tree"]) if s.get(l) == name), None)
+        if other == leaf:
+            return st
+        if other:
+            s[other] = s.get(leaf, "")
+            kicked.add(other)
+    s[leaf] = name
+    save_state(host, tab, st)
+    kick(host, tab, kicked)
     return st
 
 
-def kick_slots(host, tab):
+def focus_leaf(host, tab, leaf):
+    surface = leaf_surface(runtime_dir(host, tab), leaf)
+    if surface:
+        cmux_bg("focus-panel", "--panel", surface)
+
+
+def pane_frames(host, tab):
+    """{leaf: (width, height)} in points, from cmux's live layout."""
     rt = runtime_dir(host, tab)
-    for i in range(MAX_SLOTS):
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    res = cmux_rpc_json("pane.list", {"workspace_id": ws}) if ws else None
+    if not res:
+        return {}
+    st = load_state(host, tab)
+    by_surface = {leaf_surface(rt, l): l for l in leaves(st["tree"])}
+    out = {}
+    for p in res.get("panes") or []:
+        f = p.get("pixel_frame") or {}
+        for sid in p.get("surface_ids") or []:
+            if sid in by_surface:
+                out[by_surface[sid]] = (float(f.get("width", 0)), float(f.get("height", 0)))
+    return out
+
+
+DIRS = {  # surface.split direction -> (tree split, new leaf first?)
+    "left": ("horizontal", True), "right": ("horizontal", False),
+    "up": ("vertical", True), "down": ("vertical", False),
+}
+
+
+def split_leaf(host, tab, leaf, direction, name):
+    """Split pane `leaf` toward `direction` and open `name` (may be "") in the new pane."""
+    rt = runtime_dir(host, tab)
+    surface = leaf_surface(rt, leaf)
+    st = load_state(host, tab)
+    if not surface or leaf not in leaves(st["tree"]) or direction not in DIRS:
+        return None
+    if name:  # a session shows in one pane per view
+        for l in leaves(st["tree"]):
+            if st["sessions"].get(l) == name:
+                st["sessions"][l] = ""
+                kick(host, tab, [l])
+    new = new_leaf(st)
+    orient, first = DIRS[direction]
+    a, b = ({"leaf": new}, {"leaf": leaf}) if first else ({"leaf": leaf}, {"leaf": new})
+    st["tree"] = replace_leaf(st["tree"], leaf, tsplit(orient, a, b))
+    if name:
+        st["sessions"][new] = name
+    st["active"] = new
+    touch_mru(st, new)
+    save_state(host, tab, st)  # before the pane starts, so its slot process finds its session
+    res = cmux_rpc_json("surface.split", {"surface_id": surface, "direction": direction, "focus": True,
+                                          "initial_command": pane_cmd(host, tab, "slot", new)}, timeout=10)
+    if not res or not res.get("surface_id"):
+        st = load_state(host, tab)
+        st["tree"] = remove_leaf(st["tree"], new) or st["tree"]
+        save_state(host, tab, st)
+        return None
+    (rt / f"{new}.surface").write_text(res["surface_id"])
+    return new
+
+
+def auto_place(host, tab, name):
+    """Click on a session: show it (focus if shown, else fill an empty pane, else
+    split the largest pane along its longer side, else replace the pane looked
+    at least recently)."""
+    st = load_state(host, tab)
+    order = leaves(st["tree"])
+    shown = next((l for l in order if st["sessions"].get(l) == name), None)
+    if shown:
+        st["active"] = shown
+        touch_mru(st, shown)
+        save_state(host, tab, st)
+        focus_leaf(host, tab, shown)
+        return shown
+    empty = [l for l in order if not st["sessions"].get(l)]
+    if empty:
+        target = st["active"] if st["active"] in empty else empty[0]
+    elif len(order) < AUTO_SPLIT_LIMIT:
+        frames = pane_frames(host, tab)
+        if frames:
+            big = max(frames, key=lambda l: frames[l][0] * frames[l][1])
+            w, h = frames[big]
+            # Split the long side, but only side by side when both halves stay
+            # at least ~80 columns wide (8pt cells) - agents need the width.
+            new = split_leaf(host, tab, big, "right" if w >= max(h * 1.2, 1280) else "down", name)
+            if new:
+                return new
+        target = order[-1]
+    else:
+        mru = st.get("mru") or []
+        never = [l for l in order if l not in mru]
+        target = never[0] if never else mru[-1]
+    assign(host, tab, target, name)
+    st = load_state(host, tab)
+    st["active"] = target
+    touch_mru(st, target)
+    save_state(host, tab, st)
+    focus_leaf(host, tab, target)
+    return target
+
+
+def reconcile(host, tab):
+    """Adopt what the user did in cmux itself (closed, moved or resized panes)
+    into the current view's tree; returns True when the state changed."""
+    rt = runtime_dir(host, tab)
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    res = cmux_rpc_json("system.tree", {"workspace_id": ws}) if ws else None
+    if not res:
+        return False
+    space = None
+    stack = [res]
+    while stack:  # find our workspace in the nested window/workspace output
+        o = stack.pop()
+        if isinstance(o, dict):
+            if o.get("id") == ws and "panes" in o:
+                space = o
+                break
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    if not space or not isinstance(space.get("layout"), dict):
+        return False
+    st = load_state(host, tab)
+    known = leaves(st["tree"])
+    by_surface = {leaf_surface(rt, l): l for l in known}
+    by_surface.pop("", None)
+    panes = {p["id"]: p for p in space.get("panes") or []}
+    live_surfaces = {sid for p in panes.values() for sid in p.get("surface_ids") or []}
+
+    def conv(node):
+        if "pane" in node:
+            p = panes.get(node["pane"].get("id")) or {}
+            sids = [p.get("selected_surface_id")] + list(p.get("surface_ids") or [])
+            leaf = next((by_surface[x] for x in sids if x in by_surface), None)
+            return {"leaf": leaf} if leaf else None
+        kids = node.get("children") or []
+        if len(kids) != 2:
+            return None
+        a, b = conv(kids[0]), conv(kids[1])
+        if a and b:
+            return tsplit(node.get("direction", "horizontal"), a, b, round(float(node.get("split", 0.5)), 4))
+        return a or b
+
+    live = conv(space["layout"])
+    try:
+        ws_at = (rt / "workspace").stat().st_mtime
+    except OSError:
+        ws_at = 0
+
+    def reported_here(l):  # a surface file from before the last rebuild proves nothing
         try:
-            os.kill(int((rt / f"slot{i}.pid").read_text()), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
+            return (rt / f"{l}.surface").stat().st_mtime >= ws_at - 8
+        except OSError:
+            return False
+
+    gone = [l for l in known if leaf_surface(rt, l) and leaf_surface(rt, l) not in live_surfaces
+            and reported_here(l)]
+    pending = [l for l in known if l not in gone and l not in leaves(live)]
+    before = json.dumps(st["tree"], sort_keys=True)
+    if pending or not live:
+        # Some panes haven't reported a surface yet: only drop the ones known gone.
+        tree = st["tree"]
+        for l in gone:
+            tree = remove_leaf(tree, l) or {"leaf": new_leaf(st)}
+        st["tree"] = tree
+    else:
+        st["tree"] = live
+    focused = next((p for p in panes.values() if p.get("focused")), None)
+    if focused:
+        leaf = next((by_surface[x] for x in focused.get("surface_ids") or [] if x in by_surface), None)
+        if leaf and leaf != st["active"]:
+            st["active"] = leaf
+            touch_mru(st, leaf)
+            before = None
+    if before is None or json.dumps(st["tree"], sort_keys=True) != before:
+        save_state(host, tab, st)
+        return True
+    return False
 
 
 def switch_view(host, tab, name, create=False):
@@ -435,20 +769,31 @@ def switch_view(host, tab, name, create=False):
             n += 1
         name = name or f"view {n}"
         if name not in names:
-            st["views"].append({"name": name, "layout": st["layout"], "slots": [""] * MAX_SLOTS, "active": 0})
+            leaf = new_leaf(st)
+            st["views"].append({"name": name, "tree": {"leaf": leaf}, "sessions": {}, "active": leaf, "mru": []})
     target = next((v for v in st["views"] if v["name"] == name), None)
     if target is None or name == st["view"]:
         save_state(host, tab, st)
         return st
     save_state(host, tab, st)  # sync the outgoing view first
-    old_layout = st["layout"]
-    st["view"], st["layout"], st["slots"] = name, target["layout"], list(target["slots"])
-    st["active"] = max(0, min(target.get("active", 0), slot_count(st) - 1))
-    save_state(host, tab, st)
-    if st["layout"] != old_layout:
-        spawn_rebuild(host, tab)
+    if shape(target["tree"]) == shape(st["tree"]):
+        # Same arrangement: reuse the running panes (positionally), only swap sessions.
+        mapping = dict(zip(leaves(target["tree"]), leaves(st["tree"])))
+        target["tree"] = map_leaves(target["tree"], lambda l: mapping[l])
+        target["sessions"] = {mapping[k]: v for k, v in target["sessions"].items() if k in mapping}
+        target["active"] = mapping.get(target["active"], leaves(st["tree"])[0])
+        target["mru"] = [mapping[l] for l in target.get("mru") or [] if l in mapping]
+        old_leaves = leaves(st["tree"])
+        # Keep each view's own ratios: the running panes keep the current ones until reconcile.
+        st["view"] = name
+        st.update({k: json.loads(json.dumps(target[k])) for k in VIEW_KEYS})
+        save_state(host, tab, st)
+        kick(host, tab, old_leaves)  # each pane's ssh dies (tmux detaches) and reattaches to the new name
     else:
-        kick_slots(host, tab)  # each slot's ssh dies (tmux detaches) and reattaches to the new name
+        st["view"] = name
+        st.update({k: json.loads(json.dumps(target[k])) for k in VIEW_KEYS})
+        save_state(host, tab, st)
+        spawn_rebuild(host, tab)
     return st
 
 
@@ -464,10 +809,15 @@ def delete_view(host, tab, name):
 
 
 def cmd_put(a):
-    slot = int(a.slot) - 1
-    if not 0 <= slot < MAX_SLOTS:
-        raise SystemExit("slot must be 1-4")
-    assign(a.host, a.tab, slot, a.session)
+    st = load_state(a.host, a.tab)
+    if a.slot in ("auto", "0"):
+        auto_place(a.host, a.tab, a.session)
+        return
+    order = leaves(st["tree"])
+    i = int(a.slot) - 1 if a.slot.isdigit() else -1
+    if not 0 <= i < len(order):
+        raise SystemExit(f"pane must be 1-{len(order)} (or auto)")
+    assign(a.host, a.tab, order[i], a.session)
 
 
 def cmd_layout(a):
@@ -477,10 +827,10 @@ def cmd_layout(a):
 
 def cmd_status(a):
     st = load_state(a.host, a.tab)
-    print(f"{a.host}/{a.tab}: layout {st['layout']} ({LAYOUTS[st['layout']][1]}), file {state_path(a.host, a.tab)}")
-    for i in range(MAX_SLOTS):
-        mark = "" if i < slot_count(st) else "  (hidden in this layout)"
-        print(f"  {i + 1}: {st['slots'][i] or '-'}{mark}")
+    print(f"{a.host}/{a.tab}: view {st['view']}, {sketch(st['tree'])}, file {state_path(a.host, a.tab)}")
+    for i, l in enumerate(leaves(st["tree"])):
+        mark = "  ▶" if l == st["active"] else ""
+        print(f"  {i + 1}: {st['sessions'].get(l) or '-'}{mark}")
 
 
 # ----------------------------------------------------------------- slot ---
@@ -488,22 +838,32 @@ def cmd_status(a):
 RESET_TERM = "\033[?1049l\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?2004l\033[?25h\033c"
 
 
-def wait_for(host, tab, idx, seconds, current):
-    """Sleep up to `seconds`; return 'key' on Enter, 'changed' if our slot was reassigned."""
+def leaf_session(host, tab, leaf):
+    """The session pane `leaf` should show, or None when the pane left the view."""
+    st = load_state(host, tab)
+    return st["sessions"].get(leaf, "") if leaf in leaves(st["tree"]) else None
+
+
+def wait_for(host, tab, leaf, seconds, current):
+    """Sleep up to `seconds`; return 'key' on Enter, 'changed' if our pane was reassigned."""
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd) if os.isatty(fd) else None
     try:
         if old:
             tty.setcbreak(fd)
         end = time.time() + seconds if seconds else float("inf")
+        seen = state_mtime(host, tab)
         while time.time() < end:
             r, _, _ = select.select([sys.stdin], [], [], 1.0)
             if r:
                 ch = os.read(fd, 64)
                 if b"\r" in ch or b"\n" in ch:
                     return "key"
-            if load_state(host, tab)["slots"][idx] != current:
-                return "changed"
+            m = state_mtime(host, tab)
+            if m != seen:  # only re-read the state file when it changed
+                seen = m
+                if leaf_session(host, tab, leaf) != current:
+                    return "changed"
         return "timeout"
     finally:
         if old:
@@ -518,24 +878,35 @@ def banner(lines):
 
 
 def cmd_slot(a):
-    host, tab, idx = a.host, a.tab, int(a.index)
+    host, tab, leaf = a.host, a.tab, a.index
+    if leaf.isdigit():  # a pane from before free layout: slot N = the Nth pane
+        order = leaves(load_state(host, tab)["tree"])
+        leaf = order[int(leaf)] if int(leaf) < len(order) else ""
     rt = runtime_dir(host, tab)
-    pidfile = rt / f"slot{idx}.pid"
-    surface = os.environ.get("CMUX_SURFACE_ID", "")
-    (rt / f"slot{idx}.loop").write_text(str(os.getpid()))
+    pidfile = rt / f"{leaf}.pid"
+    # The id system.tree reports for this pane's surface (both env names are set by cmux).
+    surface = os.environ.get("CMUX_PANEL_ID") or os.environ.get("CMUX_SURFACE_ID") or ""
+    if leaf_session(host, tab, leaf) is None:
+        banner(["This pane is not part of the current cockpit view.", "", "Close it (⌘W)."])
+        return
+    (rt / f"{leaf}.loop").write_text(str(os.getpid()))
+    if surface:
+        (rt / f"{leaf}.surface").write_text(surface)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)  # kicks target the ssh child, never us
     backoff, force_create, titled = 2, False, None
     while True:
-        name = load_state(host, tab)["slots"][idx]
+        name = leaf_session(host, tab, leaf)
+        if name is None:
+            banner(["This pane left the cockpit view.", "", "Close it (⌘W)."])
+            return
         if surface and titled != name:
-            cmux_bg("rename-tab", "--surface", surface, f"{idx + 1} · {name or 'empty'}")
+            cmux_bg("rename-tab", "--surface", surface, name or "empty")
             titled = name
         if not name:
-            banner([f"\033[1mslot {idx + 1}\033[0m is empty.",
-                    "", "Pick a session in the tree on the left",
-                    f"(click slot {idx + 1} first to target it).",
-                    "", f"or: cmux-cockpit put {idx + 1} <session>"])
-            wait_for(host, tab, idx, 0, name)
+            banner(["\033[1mEmpty pane.\033[0m",
+                    "", "Click a session on the left to open it here,",
+                    "or drag one onto this pane (edges split it)."])
+            wait_for(host, tab, leaf, 0, name)
             continue
         # Always single-quote: zsh would expand a bare `=name` as a command path.
         quoted = "'" + ("" if force_create else "=") + name.replace("'", "'\\''") + "'"
@@ -554,15 +925,15 @@ def cmd_slot(a):
             pidfile.unlink()
         except OSError:
             pass
-        if load_state(host, tab)["slots"][idx] != name:
+        if leaf_session(host, tab, leaf) != name:
             continue  # reassigned from the tree: attach the new one right away
         if rc == 255 or rc < 0 and time.time() - started > 5:
             # Link dropped (or master died). Reconnect with backoff; Enter retries now.
             if time.time() - started > 60:
                 backoff = 2
-            banner([f"\033[33m{host} connection lost\033[0m (slot {idx + 1}: {name})",
+            banner([f"\033[33m{host} connection lost\033[0m ({name})",
                     f"reconnecting in {backoff}s · Enter = now"])
-            wait_for(host, tab, idx, backoff, name)
+            wait_for(host, tab, leaf, backoff, name)
             backoff = min(backoff * 2, 30)
             continue
         backoff = 2
@@ -572,7 +943,7 @@ def cmd_slot(a):
         banner([f"\033[1m{name}\033[0m " + ("does not exist on " + host if gone else "detached") + ".",
                 "", "Enter = " + ("create it" if gone else "reattach"),
                 "or pick another session on the left."])
-        if wait_for(host, tab, idx, 0, name) == "key":
+        if wait_for(host, tab, leaf, 0, name) == "key":
             force_create = gone
 
 
@@ -660,24 +1031,20 @@ class Picker:
         self.save()
 
     def put(self, name, focus):
-        slot = self.st["active"]
-        self.st = assign(self.host, self.tab, slot, name)
+        leaf = self.st["active"]
+        self.st = assign(self.host, self.tab, leaf, name)
         self.st_mtime = state_mtime(self.host, self.tab)
-        self.flash(f"{name} → slot {slot + 1}")
+        self.flash(f"{name} → pane {active_index(self.st) + 1}")
         if focus:
-            try:
-                surface = (self.rt / f"slot{slot}.surface").read_text().strip()
-            except OSError:
-                surface = ""
-            if surface:
-                cmux_bg("focus-panel", "--panel", surface)
+            focus_leaf(self.host, self.tab, leaf)
 
     def cycle_layout(self, step=1):
         names = list(LAYOUTS)
-        self.st["layout"] = names[(names.index(self.st["layout"]) + step) % len(names)]
-        self.st["active"] = min(self.st["active"], slot_count(self.st) - 1)
+        cur = next((n for n in names if LAYOUTS[n][1] == sketch(self.st["tree"])), names[-1])
+        new = names[(names.index(cur) + step) % len(names)]
+        apply_arrangement(self.st, new)
         self.save()
-        self.flash(f"layout → {self.st['layout']} ({LAYOUTS[self.st['layout']][1]}) rebuilding…")
+        self.flash(f"layout → {new} ({LAYOUTS[new][1]}) rebuilding…")
         spawn_rebuild(self.host, self.tab)
 
     # -- drawing
@@ -697,10 +1064,10 @@ class Picker:
         status = f"● {n}" if online else ("✕ offline" if self.data else "… connecting")
         head = f" {self.host} {status}"
         scr.addstr(0, 0, clip(head, w - 1), curses.A_BOLD | (C["ok"] if online else C["warn"]))
-        sketch = f"[{self.st['layout']} {LAYOUTS[self.st['layout']][1]}]"
-        x = max(dwidth(head) + 1, w - 1 - len(sketch))
-        if x + len(sketch) < w:
-            scr.addstr(0, x, sketch, C["dim"])
+        sk = f"[{sketch(self.st['tree'])}]"
+        x = max(dwidth(head) + 1, w - 1 - len(sk))
+        if x + len(sk) < w:
+            scr.addstr(0, x, sk, C["dim"])
         self.layout_hits = {0: True}
         if self.filtering or self.filter:
             scr.addstr(1, 0, clip(f" /{self.filter}" + ("▏" if self.filtering else ""), w - 1), C["folder"])
@@ -716,7 +1083,8 @@ class Picker:
         if self.cursor >= self.top + body_h:
             self.top = self.cursor - body_h + 1
         self.top = max(0, min(self.top, max(0, len(self.rows) - body_h)))
-        slot_of = {s: i for i, s in enumerate(self.st["slots"][:n_slots]) if s}
+        names = slot_names(self.st)
+        slot_of = {s: i for i, s in enumerate(names) if s}
         now = (self.data or {}).get("now", int(time.time()))
         for i, row in enumerate(self.rows[self.top:self.top + body_h]):
             y = body_top + i
@@ -748,8 +1116,8 @@ class Picker:
             hint = " ⏎ open · 1-4 slot · l layout · / find · ? help"
         scr.addstr(y0, 0, clip(hint, w - 1), C["dim"])
         for i in range(n_slots):
-            act = i == self.st["active"]
-            text = f"{'▶' if act else ' '}{i + 1} {self.st['slots'][i] or '—'}"
+            act = i == active_index(self.st)
+            text = f"{'▶' if act else ' '}{i + 1} {names[i] or '—'}"
             scr.addstr(y0 + 1 + i, 0, clip(text, w - 1), (C["ok"] | curses.A_REVERSE) if act else 0)
         scr.refresh()
 
@@ -812,10 +1180,8 @@ class Picker:
             elif row and k in ("\n", "\r", curses.KEY_ENTER):
                 self.put(row["name"], focus=True)
         elif isinstance(k, str) and k in "1234":
-            i = int(k) - 1
-            if i < slot_count(self.st):
-                self.st["active"] = i
-                self.save()
+            set_active_index(self.st, int(k) - 1)
+            self.save()
         elif k == "x":
             assign(self.host, self.tab, self.st["active"], "")
             self.reload_state()
@@ -854,11 +1220,11 @@ class Picker:
             return
         h, w = self.scr.getmaxyx()
         n_slots = slot_count(self.st)
-        if y == 0 and x >= w - 1 - len(self.st["layout"]) - 8:
+        if y == 0 and x >= w - 1 - len(sketch(self.st["tree"])) - 4:
             self.cycle_layout(1)
             return
         if y >= h - n_slots:
-            self.st["active"] = y - (h - n_slots)
+            set_active_index(self.st, y - (h - n_slots))
             self.save()
             return
         i = self.top + y - 2
@@ -978,9 +1344,8 @@ def render_bar(host, st, data, online, err):
             out.append(line)
         elif data.get("usage_pending"):
             out.append("\033[2mCC today: scanning ~/.claude/projects …\033[0m")
-    n = slot_count(st)
-    slots = " │ ".join(f"{i + 1} {st['slots'][i] or '—'}" for i in range(n))
-    out.append(f"\033[2m{slots}   ·   {st['layout']} {LAYOUTS[st['layout']][1]}   ·   {time.strftime('%H:%M:%S')}\033[0m")
+    slots = " │ ".join(f"{i + 1} {n or '—'}" for i, n in enumerate(slot_names(st)))
+    out.append(f"\033[2m{slots}   ·   {sketch(st['tree'])}   ·   {time.strftime('%H:%M:%S')}\033[0m")
     return [clip_ansi(ln, cols) for ln in out]
 
 
@@ -1142,8 +1507,7 @@ def session_names(path, tree):
 
 def tree_feed(tree_data, st, now):
     tree = (tree_data or {}).get("tree") or {}
-    n_slots = slot_count(st)
-    slot_of = {name: i + 1 for i, name in enumerate(st["slots"][:n_slots]) if name}
+    slot_of = {name: i + 1 for i, name in enumerate(slot_names(st)) if name}
     agents = (tree_data or {}).get("agents") or {}
     rows = []
     # Sessions that want you (a pending prompt, or finished and not looked at)
@@ -1193,7 +1557,8 @@ def cmd_feeder(a):
     def listen():
         while True:
             try:
-                p = subprocess.Popen([cmux_bin(), "events", "--name", "sidebar.feed.action", "--reconnect",
+                p = subprocess.Popen([cmux_bin(), "events", "--name", "sidebar.feed.action",
+                                      "--name", "sidebar.pane_drop", "--reconnect",
                                       "--no-ack", "--no-heartbeat"], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 for line in p.stdout:
@@ -1202,7 +1567,15 @@ def cmd_feeder(a):
                     except ValueError:
                         continue
                     payload = ev.get("payload") or {}
-                    if payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
+                    if ev.get("name") == "sidebar.pane_drop" and payload.get("sidebar") == FEED_KEY:
+                        try:
+                            drag = json.loads(payload.get("payload") or "{}")
+                        except ValueError:
+                            drag = {}
+                        if isinstance(drag, dict):
+                            drag.update(surface_id=payload.get("surface_id"), zone=payload.get("zone"))
+                            actions.put("drop:" + json.dumps(drag))
+                    elif payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
                         actions.put(payload["value"])
                 p.wait()
             except OSError:
@@ -1214,26 +1587,71 @@ def cmd_feeder(a):
         tree_data = json.loads((rt / "tree.json").read_text())
     except (OSError, ValueError):
         tree_data = None
-    stats_data, last_sent, last_push, failures = None, None, 0.0, 0
+    stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
+
+    def handle_drop(req):
+        """A session dropped on a pane: center replaces it, an edge splits it."""
+        name = req.get("session") if isinstance(req.get("session"), str) else ""
+        st = load_state(host, tab)
+        leaf = req.get("leaf")
+        if leaf not in leaves(st["tree"]):
+            sid = req.get("surface_id") or ""
+            leaf = next((l for l in leaves(st["tree"]) if sid and leaf_surface(rt, l) == sid), None)
+        if not name or not leaf:
+            return
+        zone = req.get("zone") or "center"
+        direction = {"left": "left", "right": "right", "top": "up", "bottom": "down"}.get(zone)
+        if direction:
+            split_leaf(host, tab, leaf, direction, name)
+        else:
+            assign(host, tab, leaf, name)
+            st = load_state(host, tab)
+            st["active"] = leaf
+            touch_mru(st, leaf)
+            save_state(host, tab, st)
+            focus_leaf(host, tab, leaf)
 
     def handle(action):
         verb, _, arg = action.partition(":")
         st = load_state(host, tab)
+        order = leaves(st["tree"])
         if verb == "put" and arg:
-            assign(host, tab, st["active"], arg)
-            try:
-                cmux_bg("focus-panel", "--panel", (rt / f"slot{st['active']}.surface").read_text().strip())
-            except OSError:
-                pass
-        elif verb == "putin":
-            i, _, name = arg.partition(":")
-            if i.isdigit() and int(i) < slot_count(st) and name:
-                assign(host, tab, int(i), name)
-        elif verb == "slot" and arg.isdigit() and int(arg) < slot_count(st):
-            st["active"] = int(arg)
+            auto_place(host, tab, arg)
+        elif verb == "putin":  # putin:<leaf or #N>:<name>
+            leaf, _, name = arg.partition(":")
+            if leaf.startswith("#") and leaf[1:].isdigit() and 0 < int(leaf[1:]) <= len(order):
+                leaf = order[int(leaf[1:]) - 1]
+            if leaf in order and name:
+                assign(host, tab, leaf, name)
+                focus_leaf(host, tab, leaf)
+        elif verb == "slot" and arg in order:
+            st["active"] = arg
+            touch_mru(st, arg)
             save_state(host, tab, st)
-        elif verb == "clear" and arg.isdigit():
-            assign(host, tab, int(arg), "")
+            focus_leaf(host, tab, arg)
+        elif verb == "clear" and arg in order:
+            assign(host, tab, arg, "")
+        elif verb == "close" and arg in order:
+            surface = leaf_surface(rt, arg)
+            if surface and len(order) > 1:
+                cmux_rpc("surface.close", {"surface_id": surface, "force": True})
+                reconcile(host, tab)
+        elif verb == "split":  # split:<leaf>:<left|right|up|down>[:<name>]
+            leaf, _, rest = arg.partition(":")
+            direction, _, name = rest.partition(":")
+            if leaf in order:
+                split_leaf(host, tab, leaf, direction, name)
+        elif verb == "splitwith":  # splitwith:<direction>:<name> splits the focused pane
+            direction, _, name = arg.partition(":")
+            if name and st["active"] in order:
+                split_leaf(host, tab, st["active"], direction, name)
+        elif verb == "drop":  # drop:<json {session, surface_id|leaf, zone}>
+            try:
+                req = json.loads(arg)
+            except ValueError:
+                req = None
+            if isinstance(req, dict):
+                handle_drop(req)
         elif verb == "toggle" and arg:
             o = set(st["open"])
             o.symmetric_difference_update({arg})
@@ -1265,12 +1683,12 @@ def cmd_feeder(a):
             st["open"] = ([r["path"] for r in flatten((tree_data or {}).get("tree") or {}, lambda p: True, "")
                            if r["kind"] == "folder"] if verb == "expand" else [])
             save_state(host, tab, st)
-        elif verb == "layout":
+        elif verb == "layout":  # arrange the current sessions into a preset
             names = list(LAYOUTS)
-            new = names[(names.index(st["layout"]) + 1) % len(names)] if arg == "next" else arg
-            if new in LAYOUTS and new != st["layout"]:
-                st["layout"] = new
-                st["active"] = min(st["active"], slot_count(st) - 1)
+            cur = next((n for n in names if LAYOUTS[n][1] == sketch(st["tree"])), names[-1])
+            new = names[(names.index(cur) + 1) % len(names)] if arg == "next" else arg
+            if new in LAYOUTS:
+                apply_arrangement(st, new)
                 save_state(host, tab, st)
                 spawn_rebuild(host, tab)
 
@@ -1290,20 +1708,27 @@ def cmd_feeder(a):
                 handle(actions.get_nowait())
             except queue.Empty:
                 break
+        if time.time() - last_reconcile > 2:
+            last_reconcile = time.time()
+            try:
+                reconcile(host, tab)
+            except Exception as e:  # never let a cmux hiccup kill the feeder
+                print(f"reconcile: {e}", file=sys.stderr)
         st = load_state(host, tab)
-        n_slots = slot_count(st)
         now = (tree_data or {}).get("now", int(time.time()))
         feed = {
             "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
-            "error": "" if tree.online() else tree.error, "layout": st["layout"],
-            "sketch": LAYOUTS[st["layout"]][1], "active": st["active"],
-            "slots": [{"i": i, "name": st["slots"][i], "active": i == st["active"]} for i in range(n_slots)],
+            "error": "" if tree.online() else tree.error,
+            "sketch": sketch(st["tree"]), "active": st["active"],
+            "slots": [{"i": i, "leaf": l, "name": st["sessions"].get(l, ""), "active": l == st["active"]}
+                      for i, l in enumerate(leaves(st["tree"]))],
             "rows": tree_feed(tree_data, st, now),
             "open": st["open"],
             "view": st["view"],
             "views": [{"name": v["name"], "current": v["name"] == st["view"],
-                       "sketch": LAYOUTS[v["layout"]][1],
-                       "sessions": " ".join(x for x in v["slots"][:LAYOUTS[v["layout"]][0]] if x) or "empty"}
+                       "sketch": sketch(v["tree"]),
+                       "sessions": " ".join(v["sessions"].get(l, "") for l in leaves(v["tree"])
+                                            if v["sessions"].get(l)) or "empty"}
                       for v in st["views"]],
             "stats": stats_feed(stats_data, stats.online(30)),
         }
@@ -1735,10 +2160,10 @@ def main():
     p.set_defaults(fn=cmd_install)
     p = sub.add_parser("feeder", parents=[common])
     p.set_defaults(fn=cmd_feeder)
-    p = sub.add_parser("layout", parents=[common], help="switch layout preset and rebuild")
+    p = sub.add_parser("layout", parents=[common], help="arrange the current sessions into a preset and rebuild")
     p.add_argument("layout", choices=list(LAYOUTS))
     p.set_defaults(fn=cmd_layout)
-    p = sub.add_parser("put", parents=[common], help="put SESSION into SLOT (1-4)")
+    p = sub.add_parser("put", parents=[common], help="put SESSION into pane N (1-based, tree order) or 'auto'")
     p.add_argument("slot")
     p.add_argument("session")
     p.set_defaults(fn=cmd_put)
@@ -1747,15 +2172,11 @@ def main():
     p = sub.add_parser("tree", parents=[common])
     p.set_defaults(fn=cmd_tree)
     p = sub.add_parser("slot", parents=[common])
-    p.add_argument("index")
+    p.add_argument("index", help="pane leaf id (older builds: slot number)")
     p.set_defaults(fn=cmd_slot)
     p = sub.add_parser("bar", parents=[common])
     p.set_defaults(fn=cmd_bar)
     a = ap.parse_args()
-    if a.cmd in ("slot",):
-        surface = os.environ.get("CMUX_PANEL_ID") or os.environ.get("CMUX_SURFACE_ID")
-        if surface:
-            (runtime_dir(a.host, a.tab) / f"slot{a.index}.surface").write_text(surface)
     a.fn(a)
 
 

@@ -71,7 +71,7 @@ let activeOverride = null;
 const [activeTick, setActiveTick] = signal(0);
 function activeSlot() {
   activeTick();
-  const real = feed()?.active ?? 0;
+  const real = feed()?.active ?? null; // the focused pane's leaf id
   if (activeOverride !== null && activeOverride === real) activeOverride = null; // caught up
   return activeOverride ?? real;
 }
@@ -109,7 +109,7 @@ function header() {
       .font("caption")
       .color(() => (feed()?.online ? "green" : "orange")),
     Spacer(),
-    Text(() => (feed() ? `${feed().layout} ${feed().sketch}` : ""))
+    Text(() => (feed() ? feed().sketch : ""))
       .font("caption")
       .monospaced()
       .secondary()
@@ -119,6 +119,7 @@ function header() {
       .hoverBackground("#8883")
       .cornerRadius(4)
       .cursor("pointer")
+      .help("Panes are free: split and resize them in cmux. Click to arrange into a preset.")
       .onTap(() => send("layout:next"))
       .contextMenu([
         Button("single  1", () => send("layout:single")),
@@ -130,28 +131,45 @@ function header() {
   ]).paddingHorizontal(8);
 }
 
+// The panes of the current view, in layout order (left/top first). Click
+// focuses one; right-click to empty, split or close it.
 function slots() {
-  return ForEach({ items: () => feed()?.slots ?? [], key: (s) => String(s.i) }, (s) =>
+  return ForEach({ items: () => feed()?.slots ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
     HStack({ spacing: 6 }, [
       Text(() => `${s().i + 1}`)
         .font("caption")
         .monospaced()
         .bold()
-        .color(() => (activeSlot() === s().i ? "accent" : "secondary")),
+        .color(() => (activeSlot() === s().leaf ? "accent" : "secondary")),
       Text(() => s().name || "—").font("caption").lineLimit(1),
       Spacer(),
     ])
       .paddingHorizontal(8)
       .paddingVertical(2)
-      .background(() => (activeSlot() === s().i ? "#5A8DEE33" : null))
+      .background(() => (activeSlot() === s().leaf ? "#5A8DEE33" : null))
       .cornerRadius(5)
       .hoverBackground("#8882")
-      .onTap(() => targetSlot(s().i))
-      .contextMenu([Button("Empty this slot", () => send(`clear:${s().i}`))])
+      .onTap(() => targetSlot(s().leaf))
+      .contextMenu([
+        Button("Split right", () => send(`split:${s().leaf}:right`)),
+        Button("Split down", () => send(`split:${s().leaf}:down`)),
+        Button("Empty this pane", () => send(`clear:${s().leaf}`)),
+        Button("Close pane", () => send(`close:${s().leaf}`)).destructive(),
+      ])
   );
 }
 
+// Session rows can be dragged onto a pane (center replaces, edges split) on
+// cmux builds whose sidebar runtime has .dragPayload.
+const draggable = (h, payload) => (typeof h.dragPayload === "function" ? h.dragPayload(payload) : h);
+
 function treeRow(r) {
+  const row0 = r();
+  const h = treeRowBody(r);
+  return row0.kind === "session" ? draggable(h, JSON.stringify({ session: row0.name })) : h;
+}
+
+function treeRowBody(r) {
   return HStack({ spacing: 4 }, [
     Text(() => {
       const row = r();
@@ -214,7 +232,11 @@ function treeRow(r) {
       // Row keys encode the kind, so the menu shape can be fixed per row.
       r().kind === "folder"
         ? [Button("Expand all", () => setAllFolders(true)), Button("Collapse all", () => setAllFolders(false))]
-        : [1, 2, 3, 4].map((i) => Button(`Open in slot ${i}`, () => send(`putin:${i - 1}:${r().name}`)))
+        : [
+            Button("Split right with it", () => send(`splitwith:right:${r().name}`)),
+            Button("Split down with it", () => send(`splitwith:down:${r().name}`)),
+            ...[1, 2, 3, 4].map((i) => Button(`Open in pane ${i}`, () => send(`putin:#${i}:${r().name}`))),
+          ]
     );
 }
 

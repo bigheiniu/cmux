@@ -1,0 +1,220 @@
+"""Free-layout model tests: python3 -m unittest discover -s contrib/remote-cockpit/tests"""
+import importlib.machinery
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("cockpit", str(HERE / "cmux-cockpit"))
+    spec = importlib.util.spec_from_loader("cockpit", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.ck = load()
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.ck.CONFIG_ROOT = root / "config"
+        self.ck.CACHE_ROOT = root / "cache"
+        self.rpc = []
+        self.kicked = []
+        self.ck.cmux_bg = lambda *a: None
+        self.ck.spawn_rebuild = lambda h, t: self.rpc.append(("rebuild",))
+        self.ck.kick = lambda h, t, ls: self.kicked.extend(ls)
+        self.frames = {}
+        self.split_ok = True
+
+        def rpc_json(method, params, timeout=5):
+            self.rpc.append((method, params))
+            if method == "pane.list":
+                return {"panes": [{"pixel_frame": {"width": w, "height": h}, "surface_ids": [f"S-{l}"]}
+                                  for l, (w, h) in self.frames.items()]}
+            if method == "surface.split":
+                return {"surface_id": "S-new", "pane_id": "P-new"} if self.split_ok else None
+            return None
+        self.ck.cmux_rpc_json = rpc_json
+        self.rt = self.ck.runtime_dir("h", "t")
+        (self.rt / "workspace").write_text("WS")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_state(self, st):
+        p = self.ck.state_path("h", "t")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(st))
+
+    def surfaces(self, st):
+        for l in self.ck.leaves(st["tree"]):
+            (self.rt / f"{l}.surface").write_text(f"S-{l}")
+
+
+class Migration(Base):
+    def test_each_old_preset_becomes_a_tree_with_its_sessions(self):
+        for name, (count, _) in self.ck.LAYOUTS.items():
+            slots = ["a", "b", "c", "d"]
+            self.write_state({"layout": name, "slots": slots, "active": count - 1})
+            st = self.ck.load_state("h", "t")
+            self.assertEqual(len(self.ck.leaves(st["tree"])), count, name)
+            self.assertEqual(self.ck.slot_names(st), slots[:count], name)
+            self.assertEqual(self.ck.sketch(st["tree"]), self.ck.LAYOUTS[name][1], name)
+            self.assertEqual(self.ck.active_index(st), count - 1, name)
+            self.assertNotIn("slots", st)
+
+    def test_old_views_migrate_and_survive_a_save(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"], "view": "v2",
+                          "views": [{"name": "v1", "layout": "single", "slots": ["x"]},
+                                    {"name": "v2", "layout": "cols", "slots": ["a", "b"]}]})
+        st = self.ck.load_state("h", "t")
+        self.ck.save_state("h", "t", st)
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(self.ck.slot_names(st), ["a", "b"])
+        v1 = next(v for v in st["views"] if v["name"] == "v1")
+        self.assertEqual([v1["sessions"].get(l) for l in self.ck.leaves(v1["tree"])], ["x"])
+        all_leaves = [l for v in st["views"] for l in self.ck.leaves(v["tree"])]
+        self.assertEqual(len(all_leaves), len(set(all_leaves)), "leaf ids are unique across views")
+
+
+class TreeOps(Base):
+    def test_remove_leaf_collapses_the_parent(self):
+        t = self.ck.arrange("stack", ["p1", "p2", "p3"])
+        self.assertEqual(self.ck.remove_leaf(t, "p2"), self.ck.tsplit("horizontal", {"leaf": "p1"}, {"leaf": "p3"}))
+        self.assertIsNone(self.ck.remove_leaf({"leaf": "p1"}, "p1"))
+
+    def test_layout_json_has_two_children_and_clamped_ratios(self):
+        self.write_state({"layout": "grid", "slots": ["a", "b", "c", "d"]})
+        st = self.ck.load_state("h", "t")
+        st["tree"]["ratio"] = 0.99
+        out = self.ck.build_layout("h", "t", st, native=True)
+
+        def check(n):
+            if "pane" in n:
+                return 1
+            self.assertEqual(len(n["children"]), 2)
+            self.assertTrue(0.1 <= n["split"] <= 0.9)
+            return check(n["children"][0]) + check(n["children"][1])
+        self.assertEqual(check(out), 4)
+
+
+class AutoPlace(Base):
+    def state(self, layout, slots):
+        self.write_state({"layout": layout, "slots": slots})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        return st
+
+    def test_shown_session_is_focused_not_moved(self):
+        st = self.state("cols", ["a", "b"])
+        leaf = self.ck.auto_place("h", "t", "b")
+        self.assertEqual(leaf, self.ck.leaves(st["tree"])[1])
+        self.assertEqual(self.ck.slot_names(self.ck.load_state("h", "t")), ["a", "b"])
+
+    def test_fills_an_empty_pane_first(self):
+        self.state("stack", ["a", "", ""])
+        self.ck.auto_place("h", "t", "z")
+        self.assertEqual(self.ck.slot_names(self.ck.load_state("h", "t")), ["a", "z", ""])
+
+    def test_splits_the_largest_pane_along_its_long_side(self):
+        st = self.state("cols", ["a", "b"])
+        l1, l2 = self.ck.leaves(st["tree"])
+        self.frames = {l1: (400, 800), l2: (1400, 800)}
+        new = self.ck.auto_place("h", "t", "z")
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(self.ck.slot_names(st), ["a", "b", "z"])
+        split = next(c for m, c in self.rpc if m == "surface.split")
+        self.assertEqual(split["surface_id"], f"S-{l2}")
+        self.assertEqual(split["direction"], "right")
+        self.assertIn(f" slot {new} ", split["initial_command"] + " ")
+        self.assertEqual((self.rt / f"{new}.surface").read_text(), "S-new")
+
+    def test_tall_pane_splits_down(self):
+        st = self.state("single", ["a"])
+        self.frames = {self.ck.leaves(st["tree"])[0]: (600, 1300)}
+        self.ck.auto_place("h", "t", "z")
+        split = next(c for m, c in self.rpc if m == "surface.split")
+        self.assertEqual(split["direction"], "down")
+
+    def test_failed_split_is_rolled_back_and_falls_back_to_replacing(self):
+        st = self.state("single", ["a"])
+        self.frames = {self.ck.leaves(st["tree"])[0]: (900, 800)}
+        self.split_ok = False
+        self.ck.auto_place("h", "t", "z")
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(self.ck.slot_names(st), ["z"])
+
+    def test_at_the_limit_replaces_the_least_recently_used(self):
+        st = self.state("grid", ["a", "b", "c", "d"])
+        ids = self.ck.leaves(st["tree"])
+        st["mru"] = [ids[2], ids[0], ids[3], ids[1]]
+        self.ck.save_state("h", "t", st)
+        self.ck.auto_place("h", "t", "z")
+        self.assertEqual(self.ck.slot_names(self.ck.load_state("h", "t")), ["a", "z", "c", "d"])
+
+
+class Reconcile(Base):
+    def tree_reply(self, layout, panes):
+        return {"windows": [{"workspaces": [{"id": "WS", "layout": layout, "panes": panes}]}]}
+
+    def test_closed_pane_collapses_and_ratios_are_adopted(self):
+        self.write_state({"layout": "stack", "slots": ["a", "b", "c"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2, l3 = self.ck.leaves(st["tree"])
+        layout = {"direction": "horizontal", "split": 0.3,
+                  "children": [{"pane": {"id": "P1"}}, {"pane": {"id": "P3"}}]}
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}"], "selected_surface_id": f"S-{l1}", "focused": False},
+                 {"id": "P3", "surface_ids": [f"S-{l3}"], "selected_surface_id": f"S-{l3}", "focused": True}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.assertTrue(self.ck.reconcile("h", "t"))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["tree"], self.ck.tsplit("horizontal", {"leaf": l1}, {"leaf": l3}, 0.3))
+        self.assertEqual(self.ck.slot_names(st), ["a", "c"])
+        self.assertEqual(st["active"], l3)
+        self.assertFalse(self.ck.reconcile("h", "t"), "a second pass changes nothing")
+
+    def test_panes_that_have_not_reported_yet_are_kept(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        l1, l2 = self.ck.leaves(st["tree"])
+        (self.rt / f"{l1}.surface").write_text(f"S-{l1}")  # l2's slot has not started yet
+        layout = {"pane": {"id": "P1"}}
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}"], "selected_surface_id": f"S-{l1}"}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.ck.reconcile("h", "t")
+        self.assertEqual(self.ck.leaves(self.ck.load_state("h", "t")["tree"]), [l1, l2])
+
+
+class Views(Base):
+    def test_same_shape_switch_reuses_panes_and_kicks_them(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"], "view": "v1",
+                          "views": [{"name": "v1", "layout": "cols", "slots": ["a", "b"]},
+                                    {"name": "v2", "layout": "cols", "slots": ["c", "a"]}]})
+        before = self.ck.leaves(self.ck.load_state("h", "t")["tree"])
+        self.ck.switch_view("h", "t", "v2")
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["view"], "v2")
+        self.assertEqual(self.ck.leaves(st["tree"]), before)
+        self.assertEqual(self.ck.slot_names(st), ["c", "a"])
+        self.assertEqual(sorted(self.kicked), sorted(before))
+        self.assertNotIn(("rebuild",), self.rpc)
+
+    def test_different_shape_rebuilds(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"], "view": "v1",
+                          "views": [{"name": "v1", "layout": "cols", "slots": ["a", "b"]},
+                                    {"name": "v2", "layout": "grid", "slots": ["c", "d", "e", "f"]}]})
+        self.ck.switch_view("h", "t", "v2")
+        self.assertIn(("rebuild",), self.rpc)
+        self.ck.switch_view("h", "t", "v1")
+        self.assertEqual(self.ck.slot_names(self.ck.load_state("h", "t")), ["a", "b"])
+
+
+if __name__ == "__main__":
+    unittest.main()

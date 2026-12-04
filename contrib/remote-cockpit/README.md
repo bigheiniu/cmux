@@ -3,14 +3,16 @@
 One cmux workspace for living on a remote dev box (default `dev02`):
 
 - **left**: the `tls` tree (folders from `tmux-groups.conf`, via the remote `tmux-tree.py`)
-- **right**: 1-4 slots, each attached to a remote tmux session, in a preset layout
-  (`single` 1, `cols` 1|2, `stack` 1|2/3, `grid` 2x2, `rows` 1/2)
+- **right**: free-form panes, each attached to a remote tmux session. Split, resize
+  and close them in cmux; the layout is saved per view. Presets (`single` 1, `cols` 1|2,
+  `stack` 1|2/3, `grid` 2x2, `rows` 1/2) rearrange the current sessions.
 - **bottom**: host CPU/MEM/disk and today's Claude Code tokens (+ ccusage cost)
 
 ```sh
 cockpit up                 # open (or focus) the cockpit; rebuilds if its panes are dead
 cockpit up --layout grid   # switch layout
-cockpit put 2 miles        # put a session into slot 2
+cockpit put 2 miles        # put a session into pane 2 (tree order)
+cockpit put auto miles     # place it like a click
 cockpit up --tab eval      # a second, independent cockpit
 ```
 
@@ -18,8 +20,12 @@ cockpit up --tab eval      # a second, independent cockpit
 cmux's own left sidebar (`sidebars/cockpit.js`) and the metrics in a status bar
 along the window bottom (`sidebars/cockpit-status.js`); the workspace holds only
 the slots. A small background `feeder` pushes data with `sidebar.feed.set` and
-receives sidebar taps as `sidebar.feed.action` events. Click a slot to target
-it, click a session to open it there, click a folder to fold, click the layout
+receives sidebar taps as `sidebar.feed.action` events. Click a session to show it:
+it is focused if already open, else it fills an empty pane, else the largest pane
+is split along its long side (up to 4 panes), else it replaces the pane you looked
+at least recently. Right-click a session to split right/down with it or open it in
+pane N; right-click a pane to split, empty or close it. Panes you close, move or
+resize in cmux are picked up within ~2s, click a folder to fold, click the layout
 label (or right-click it) to switch layouts. Drag a session onto a folder to
 refile it (rewrites the remote `tmux-groups.conf`, committed when it was clean).
 Each Claude Code session shows its state: ◐ working, ◆ waiting on a prompt,
