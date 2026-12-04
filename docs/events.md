@@ -305,7 +305,7 @@ Surface and pane:
 | `surface.selected` | Selected surface changed inside a pane. Fires for horizontal tab selection and programmatic selection convergence. |
 | `surface.focused` | Focused surface changed for a workspace. This is the surface that should receive keyboard/input commands. |
 | `surface.closed` | Surface closed. |
-| `surface.moved` | Surface moved to another pane, workspace, or window. |
+| `surface.moved` | Surface moved to another pane, workspace, or window. Socket moves carry the request params and result; a UI tab drag (onto a pane, a pane edge, or from another workspace) publishes from the model with `workspace_id`, `surface_id`, `pane_id` (destination), `from_pane_id` (or `null`), `split` and `origin: "ui"`. |
 | `surface.reordered` | Surface order changed inside a pane. |
 | `surface.action` | Surface or tab action command completed. |
 | `surface.input_sent` | Text was sent through the socket API. Text is redacted. |
@@ -319,6 +319,8 @@ Surface and pane:
 | `pane.swapped` | Two panes swapped. |
 | `pane.broken` | Pane broken into a new workspace. |
 | `pane.joined` | Pane joined into another pane. |
+| `pane.zoom_changed` | The workspace's zoomed pane changed, from any entrypoint (shortcut, tab menu, `pane.zoom`, or closing the zoomed pane). Payload: `workspace_id`, `pane_id` (`null` when unzoomed), `previous_pane_id`, `zoomed`, `origin` (`ui` or `socket`). |
+| `pane.split_ratio_changed` | A divider moved. A user drag publishes once per moved split when the drag ends, not per frame; `pane.set_split_ratio` publishes too. Payload: `workspace_id`, `split_id` (the `system.tree` split node `id`), `ratio`, `previous_ratio`, `origin` (`ui` or `socket`). |
 
 Workspace selection payloads include `previous_workspace_id`, `index`, and
 `tab_count`. Surface selection payloads include `previous_surface_id`, `pane_id`,

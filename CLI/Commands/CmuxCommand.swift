@@ -110,6 +110,7 @@ struct CmuxCommand: AsyncParsableCommand {
             SwapPaneCommand.self,
             BreakPaneCommand.self,
             JoinPaneCommand.self,
+            ZoomPaneCommand.self,
             ClearHistoryCommand.self,
             SetHookCommand.self,
             PopupCommand.self,

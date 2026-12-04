@@ -4954,6 +4954,12 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
     private var debugDidMoveTabEventCount: UInt64 = 0
 #endif
     private var layoutFollowUpObservers: [NSObjectProtocol] = []
+    /// The zoomed pane last announced through `pane.zoom_changed`
+    /// (`Workspace+PaneLayoutEvents`).
+    var lastPublishedSplitZoomPaneId: UUID?
+    /// Divider ratios captured when a divider drag session began, diffed on
+    /// drag end to publish `pane.split_ratio_changed` once per moved split.
+    var dividerDragStartRatios: [UUID: Double]?
     private var layoutFollowUpPanelsCancellable: AnyCancellable?
     private let layoutFollowUpTimeoutScheduler = MainActorDeferredActionScheduler()
     private let geometryNotificationScheduler = MainActorDeferredActionScheduler()
@@ -12369,7 +12375,9 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
 
     @discardableResult
     func clearSplitZoom() -> Bool {
-        bonsplitController.clearPaneZoom()
+        let cleared = bonsplitController.clearPaneZoom()
+        publishSplitZoomChangeIfNeeded()
+        return cleared
     }
 
     @discardableResult
@@ -12392,6 +12400,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
             browserExitFocusPanelId: (wasSplitZoomed && !bonsplitController.isSplitZoomed) ? panelId : nil,
             includeGeometry: true
         )
+        publishSplitZoomChangeIfNeeded()
         return true
     }
 
@@ -15110,6 +15119,9 @@ extension Workspace: BonsplitDelegate {
 #endif
         normalizePinnedTabs(in: source)
         normalizePinnedTabs(in: destination)
+        if let movedPanelId = panelIdFromSurfaceId(tab.id) {
+            publishUISurfaceMoved(surfaceId: movedPanelId, toPane: destination, fromPane: source, split: false)
+        }
         scheduleTerminalGeometryReconcile()
         cloudLayoutDidChange()
         if !isDetachingCloseTransaction {
@@ -15144,6 +15156,8 @@ extension Workspace: BonsplitDelegate {
         releaseProvisionalSplitPaneGeometryForRemovedSplits()
 
         publishCmuxPaneClosed(paneId, closedPanelIds: closedPanelIds, origin: "pane_close")
+        // Closing the zoomed pane unzooms the workspace inside Bonsplit.
+        publishSplitZoomChangeIfNeeded()
         if !closedPanelIds.isEmpty {
             if !isDetachingCloseTransaction && !suppressClosedPanelHistory {
                 for entry in closedHistoryEntries {
@@ -15326,6 +15340,13 @@ extension Workspace: BonsplitDelegate {
             if !preservesFocusDuringMovingTabSplit,
                let movedTab = controller.selectedTab(inPane: newPane) {
                 activateMovedTabAfterSplit(movedTab.id, inPane: newPane)
+            }
+            // A tab dragged onto a pane edge: announce the move into the new
+            // split (Bonsplit has already dropped the source pane, so only the
+            // split's target pane is known).
+            for tab in controller.tabs(inPane: newPane) {
+                guard let movedPanelId = panelIdFromSurfaceId(tab.id) else { continue }
+                publishUISurfaceMoved(surfaceId: movedPanelId, toPane: newPane, fromPane: nil, split: true)
             }
             scheduleTerminalGeometryReconcile()
             return

@@ -229,7 +229,8 @@ extension TerminalController: ControlSystemContext {
             isSelected: selected,
             isPinned: workspace.isPinned,
             panes: panes,
-            layout: layout
+            layout: layout,
+            zoomedPaneID: workspace.bonsplitController.zoomedPaneId?.id
         )
     }
 
@@ -257,7 +258,8 @@ extension TerminalController: ControlSystemContext {
                 orientation: orientation,
                 ratio: splitNode.dividerPosition,
                 first: first,
-                second: second
+                second: second,
+                splitID: UUID(uuidString: splitNode.id)
             )
         }
     }

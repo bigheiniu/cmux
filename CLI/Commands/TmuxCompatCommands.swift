@@ -76,6 +76,17 @@ struct JoinPaneCommand: SharedLegacyFacadeCommand {
     static let configuration = CommandConfiguration(commandName: "join-pane", helpNames: [])
 }
 
+struct ZoomPaneCommand: SharedLegacyFacadeCommand {
+    @Option(name: .customLong("workspace"), completion: workspaceCompletion) var workspaceID: String?
+    @Option(name: .customLong("pane"), completion: paneCompletion) var paneID: String?
+    @Option(name: .customLong("surface"), completion: surfaceCompletion) var surfaceID: String?
+    @Option(name: .customLong("window"), completion: windowCompletion) var windowID: String?
+    @Flag(name: .customLong("on")) var on = false
+    @Flag(name: .customLong("off")) var off = false
+    @Argument(parsing: .allUnrecognized) var arguments: [String] = []
+    static let configuration = CommandConfiguration(commandName: "zoom-pane", helpNames: [])
+}
+
 struct ClearHistoryCommand: SharedLegacyFacadeCommand {
     @Option(name: .customLong("workspace"), completion: workspaceCompletion) var workspaceID: String?
     @Option(name: .customLong("surface"), completion: surfaceCompletion) var surfaceID: String?

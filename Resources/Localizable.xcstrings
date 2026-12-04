@@ -675429,6 +675429,40 @@
           }
         }
       }
+    },
+    "cli.help.zoomPane": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usage: cmux zoom-pane [--pane <id|ref|index> | --surface <id|ref|index>] [--on | --off] [--workspace <id|ref|index>] [--window <id|ref|index>]\n\nZoom a pane so it fills the workspace, or restore the split layout. Toggles by default.\n\nFlags:\n  --pane <id|ref|index>        Pane to zoom (default: the focused pane)\n  --surface <id|ref|index>     Zoom the pane holding this surface\n  --on                         Zoom the pane (no-op when it is already zoomed)\n  --off                        Clear the workspace's zoom\n  --workspace <id|ref|index>   Workspace context (default: $CMUX_WORKSPACE_ID)\n  --window <id|ref|index>      Window context for workspace/pane/surface refs and indexes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使い方: cmux zoom-pane [--pane <id|ref|index> | --surface <id|ref|index>] [--on | --off] [--workspace <id|ref|index>] [--window <id|ref|index>]\n\nペインをズームしてワークスペース全体に表示するか、分割レイアウトに戻します。既定では切り替えます。\n\nフラグ:\n  --pane <id|ref|index>        ズームするペイン (既定: フォーカス中のペイン)\n  --surface <id|ref|index>     このサーフェスを含むペインをズーム\n  --on                         ペインをズーム (すでにズーム中なら何もしません)\n  --off                        ワークスペースのズームを解除\n  --workspace <id|ref|index>   ワークスペースのコンテキスト (既定: $CMUX_WORKSPACE_ID)\n  --window <id|ref|index>      ワークスペース/ペイン/サーフェスの ref と index に使うウィンドウのコンテキスト"
+          }
+        }
+      }
+    },
+    "cli.zoomPane.error.conflictingState": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "zoom-pane: --on and --off cannot be combined"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "zoom-pane: --on と --off は同時に指定できません"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

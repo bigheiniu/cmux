@@ -120,6 +120,7 @@ extension Workspace {
 
         if !didMove, let zoomedPaneId {
             _ = bonsplitController.togglePaneZoom(inPane: zoomedPaneId)
+            publishSplitZoomChangeIfNeeded()
         }
         return didMove
     }

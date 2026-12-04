@@ -709,6 +709,7 @@ tmux compatibility commands:
 | `join-pane` | Join the selected pane/surface into required `--target-pane`; accepts workspace/window selectors and `--focus <true\|false>` or `--no-focus`. |
 | `next-window`, `previous-window`, `last-window` | Move workspace selection. |
 | `last-pane` | Focus the last pane. |
+| `zoom-pane` | Zoom `--pane` (or the pane holding `--surface`; default the focused pane) so it fills the workspace, or restore the split layout. Toggles by default; `--on` zooms, `--off` clears the workspace's zoom. Sends `pane.zoom`. |
 | `find-window` | Find a workspace by title or content. |
 | `clear-history` | Clear terminal scrollback. |
 | `set-hook` | Manage tmux-compat hook definitions. |
@@ -719,6 +720,15 @@ tmux compatibility commands:
 | `list-buffers` | List tmux-compat buffers. |
 | `respawn-pane` | Send a restart command to a surface. |
 | `display-message` | Print or display a message. |
+
+Pane layout socket methods (for controllers that keep their own pane tree):
+
+| Method | Contract |
+| --- | --- |
+| `pane.zoom` | Params: `pane_id` or `surface_id` (default: the focused pane), `state` `toggle` (default), `on` or `off`, plus routing selectors. Applies the same zoom as the tab context menu and the zoom shortcut, so the zoomed pane becomes the workspace's focused pane; it never activates the app or switches workspaces. Returns `pane_id`, `zoomed` and `zoomed_pane_id` (`null` when nothing is zoomed). `not_found` for an unknown pane or surface, `invalid_state` for a single-pane workspace or a remote tmux mirror. |
+| `pane.set_split_ratio` | Params: `split_id` (a `system.tree` split node `id`), `ratio` (number, clamped to 0.1-0.9), plus `workspace_id`. Moves that divider and returns `split_id`, the applied `ratio` and `requested_ratio`. `not_found` for an unknown split, `invalid_params` for a missing id or non-numeric ratio, `invalid_state` for a remote tmux mirror. |
+
+`system.tree` split nodes carry `id` (the Bonsplit split id) next to `direction`, `split` and `children`, and each workspace carries `zoomed_pane_id` (`null` when nothing is zoomed). `new-workspace --layout` ignores an `id` key on split nodes, so a captured tree can be fed back in.
 
 Browser subcommands:
 
@@ -1198,6 +1208,7 @@ the expected text without connecting to a cmux socket.
 - `cmux previous-window --help` -> `Usage: cmux previous-window`
 - `cmux last-window --help` -> `Usage: cmux last-window`
 - `cmux last-pane --help` -> `Usage: cmux last-pane`
+- `cmux zoom-pane --help` -> `Usage: cmux zoom-pane [--pane <id|ref|index> | --surface <id|ref|index>] [--on | --off] [--workspace <id|ref|index>] [--window <id|ref|index>]`
 - `cmux find-window --help` -> `Usage: cmux find-window`
 - `cmux clear-history --help` -> `Usage: cmux clear-history`
 - `cmux set-hook --help` -> `Usage: cmux set-hook`

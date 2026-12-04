@@ -440,6 +440,7 @@ extension CMUXCLI {
         break-pane [--workspace <id|ref|index>] [--pane <id|ref|index>] [--surface <id|ref|index>] [--window <id|ref|index>] [--focus <true|false>] [--no-focus]
         join-pane --target-pane <id|ref|index> [--workspace <id|ref|index>] [--pane <id|ref|index>] [--surface <id|ref|index>] [--window <id|ref|index>] [--focus <true|false>] [--no-focus]
         next-window | previous-window | last-window [--window <id|ref|index>]
+        zoom-pane [--pane <id|ref|index> | --surface <id|ref|index>] [--on | --off] [--workspace <id|ref|index>] [--window <id|ref|index>]
         last-pane [--workspace <id|ref|index>] [--window <id|ref|index>]
         find-window [--window <id|ref|index>] [--content] [--select] <query>
         clear-history [--workspace <id|ref|index>] [--surface <id|ref|index>] [--window <id|ref|index>]

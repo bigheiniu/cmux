@@ -3,6 +3,7 @@ import Bonsplit
 
 extension Workspace {
     func splitTabBarDividerDragDidBegin(_ controller: BonsplitController) {
+        beginSplitRatioChangeTracking()
         TerminalWindowPortalRegistry.beginInteractiveGeometryResize(
             owner: controller,
             in: terminalResizeInteractionWindow()
@@ -11,6 +12,7 @@ extension Workspace {
 
     func splitTabBarDividerDragDidEnd(_ controller: BonsplitController) {
         TerminalWindowPortalRegistry.endInteractiveGeometryResize(owner: controller)
+        finishSplitRatioChangeTracking()
     }
 
     private func terminalResizeInteractionWindow() -> NSWindow? {

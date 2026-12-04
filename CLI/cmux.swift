@@ -9851,6 +9851,7 @@ struct CMUXCLI {
              "swap-pane",
              "break-pane",
              "join-pane",
+             "zoom-pane",
              "last-window",
              "last-pane",
              "next-window",
@@ -22984,6 +22985,20 @@ struct CMUXCLI {
 
             Switch workspace selection (next/previous/last) in a window.
             """
+        case "zoom-pane":
+            return String(localized: "cli.help.zoomPane", defaultValue: """
+            Usage: cmux zoom-pane [--pane <id|ref|index> | --surface <id|ref|index>] [--on | --off] [--workspace <id|ref|index>] [--window <id|ref|index>]
+
+            Zoom a pane so it fills the workspace, or restore the split layout. Toggles by default.
+
+            Flags:
+              --pane <id|ref|index>        Pane to zoom (default: the focused pane)
+              --surface <id|ref|index>     Zoom the pane holding this surface
+              --on                         Zoom the pane (no-op when it is already zoomed)
+              --off                        Clear the workspace's zoom
+              --workspace <id|ref|index>   Workspace context (default: $CMUX_WORKSPACE_ID)
+              --window <id|ref|index>      Window context for workspace/pane/surface refs and indexes
+            """)
         case "last-pane":
             return """
             Usage: cmux last-pane [--workspace <id|ref|index>] [--window <id|ref|index>]
@@ -31066,6 +31081,32 @@ struct CMUXCLI {
             if let surfaceId { params["surface_id"] = surfaceId }
             let payload = try client.sendV2(method: "pane.join", params: params)
             printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: "OK")
+
+        case "zoom-pane":
+            let wantsOn = commandArgs.contains("--on")
+            let wantsOff = commandArgs.contains("--off")
+            if wantsOn && wantsOff {
+                throw CLIError(message: String(
+                    localized: "cli.zoomPane.error.conflictingState",
+                    defaultValue: "zoom-pane: --on and --off cannot be combined"
+                ))
+            }
+            let workspaceArg = workspaceFromArgsOrEnv(commandArgs, windowOverride: windowOverride)
+            let paneArg = optionValue(commandArgs, name: "--pane")
+            let surfaceArg = optionValue(commandArgs, name: "--surface")
+            var params: [String: Any] = ["state": wantsOn ? "on" : (wantsOff ? "off" : "toggle")]
+            let winId = try normalizeWindowHandle(windowFromArgsOrOverride(commandArgs, windowOverride: windowOverride), client: client)
+            if let winId { params["window_id"] = winId }
+            let wsId = try normalizeWorkspaceHandle(workspaceArg, client: client, windowHandle: winId)
+            if let wsId { params["workspace_id"] = wsId }
+            if let paneId = try normalizePaneHandle(paneArg, client: client, workspaceHandle: wsId, windowHandle: winId) {
+                params["pane_id"] = paneId
+            }
+            if let surfaceId = try normalizeSurfaceHandle(surfaceArg, client: client, workspaceHandle: wsId, windowHandle: winId) {
+                params["surface_id"] = surfaceId
+            }
+            let payload = try client.sendV2(method: "pane.zoom", params: params)
+            printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: v2OKSummary(payload, idFormat: idFormat, kinds: ["pane"]))
 
         case "last-window":
             var params: [String: Any] = [:]

@@ -57,6 +57,14 @@ extension Workspace {
             "moved=\(moved ? 1 : 0) elapsedMs=\(debugElapsedMs(since: dropStart))"
         )
 #endif
+        if moved, let movedPanelId = panelIdFromSurfaceId(request.tabId) {
+            publishUISurfaceMoved(
+                surfaceId: movedPanelId,
+                toPane: paneId(forPanelId: movedPanelId),
+                fromPane: request.sourcePaneId,
+                split: splitTarget != nil
+            )
+        }
         return moved
     }
 

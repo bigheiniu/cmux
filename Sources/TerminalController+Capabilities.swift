@@ -362,6 +362,8 @@ extension TerminalController {
             "pane.break",
             "pane.join",
             "pane.last",
+            "pane.zoom",
+            "pane.set_split_ratio",
             "notification.create",
             "notification.create_for_caller", "agent.resolve_delivery_target", "agent.hibernation.session_end",
             "notification.create_for_surface",
