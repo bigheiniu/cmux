@@ -115,6 +115,8 @@ struct ControlCommandExecutionPolicyTests {
             // Focus-intent verbs stay on the main lane until the mutations
             // tranche decides them deliberately.
             "surface.focus", "surface.jump_to_last_prompt", "workspace.select", "pane.focus", "window.focus",
+            // Pane layout verbs mutate the live Bonsplit tree and portals.
+            "pane.zoom", "pane.set_split_ratio",
         ] {
             let policy = ControlCommandExecutionPolicy(forMethod: method)
             #expect(policy == .mainActor, "\(method)")

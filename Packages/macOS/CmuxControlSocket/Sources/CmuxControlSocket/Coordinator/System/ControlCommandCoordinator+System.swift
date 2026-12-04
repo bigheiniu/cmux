@@ -298,6 +298,8 @@ extension ControlCommandCoordinator {
                 systemTreeLayoutPayload($0, paneRefsByID: refs.paneRefsByID)
             } ?? .null,
             "panes": .array(zip(node.panes, refs.panes).map { pair in systemTreePanePayload(pair.0, refs: pair.1) }),
+            // The zoomed pane (`pane.zoom`), or `null`. Joins to `panes` by id.
+            "zoomed_pane_id": orNull(node.zoomedPaneID?.uuidString),
         ])
     }
 
@@ -318,19 +320,25 @@ extension ControlCommandCoordinator {
                     "ref": paneRef,
                 ]),
             ])
-        case .split(let orientation, let ratio, let first, let second):
+        case .split(let orientation, let ratio, let first, let second, let splitID):
             guard
                 let firstPayload = systemTreeLayoutPayload(first, paneRefsByID: paneRefsByID),
                 let secondPayload = systemTreeLayoutPayload(second, paneRefsByID: paneRefsByID)
             else { return nil }
-            return .object([
+            var payload: [String: JSONValue] = [
                 "direction": .string(orientation.rawValue),
                 "split": .double(ratio),
                 "children": .array([
                     firstPayload,
                     secondPayload,
                 ]),
-            ])
+            ]
+            // The Bonsplit split id, for `pane.set_split_ratio`. `--layout`
+            // ignores the key, so the tree still feeds back in unchanged.
+            if let splitID {
+                payload["id"] = .string(splitID.uuidString)
+            }
+            return .object(payload)
         }
     }
 

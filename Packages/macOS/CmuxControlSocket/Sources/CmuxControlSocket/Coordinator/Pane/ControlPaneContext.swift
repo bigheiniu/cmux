@@ -145,4 +145,33 @@ public protocol ControlPaneContext: AnyObject {
     /// - Parameter routing: The routing selectors.
     /// - Returns: The last-pane resolution.
     func controlPaneLast(routing: ControlRoutingSelectors) -> ControlPaneLastResolution
+
+    /// Zooms or unzooms a pane for `pane.zoom`.
+    ///
+    /// - Parameters:
+    ///   - routing: The routing selectors.
+    ///   - paneID: The explicit `pane_id`, or `nil`.
+    ///   - surfaceID: The explicit `surface_id` (its pane is the target), or
+    ///     `nil`. With neither, the workspace's focused pane is the target.
+    ///   - state: The requested transition.
+    /// - Returns: The zoom resolution.
+    func controlPaneZoom(
+        routing: ControlRoutingSelectors,
+        paneID: UUID?,
+        surfaceID: UUID?,
+        state: ControlPaneZoomState
+    ) -> ControlPaneZoomResolution
+
+    /// Moves one split's divider to `ratio` for `pane.set_split_ratio`.
+    ///
+    /// - Parameters:
+    ///   - routing: The routing selectors.
+    ///   - splitID: The Bonsplit split id (`system.tree` split node `id`).
+    ///   - ratio: The divider position, already clamped to 0.1–0.9.
+    /// - Returns: The split-ratio resolution.
+    func controlPaneSetSplitRatio(
+        routing: ControlRoutingSelectors,
+        splitID: UUID,
+        ratio: Double
+    ) -> ControlPaneSplitRatioResolution
 }

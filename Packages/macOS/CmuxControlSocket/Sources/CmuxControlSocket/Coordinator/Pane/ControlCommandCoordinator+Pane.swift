@@ -38,6 +38,10 @@ extension ControlCommandCoordinator {
             return paneJoin(request.params)
         case "pane.last":
             return paneLast(request.params)
+        case "pane.zoom":
+            return paneZoom(request.params)
+        case "pane.set_split_ratio":
+            return paneSetSplitRatio(request.params)
         default:
             return nil
         }

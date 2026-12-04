@@ -22,6 +22,9 @@ public struct ControlSystemTreeWorkspaceNode: Sendable, Equatable {
     /// the panes are arranged; this restores that geometry. Leaves reference
     /// the same pane IDs as `panes`.
     public let layout: ControlSystemTreeLayoutNode?
+    /// The workspace's zoomed pane (emitted as `zoomed_pane_id`), or `nil`
+    /// when no pane is zoomed.
+    public let zoomedPaneID: UUID?
 
     /// Creates a workspace node.
     ///
@@ -34,6 +37,7 @@ public struct ControlSystemTreeWorkspaceNode: Sendable, Equatable {
     ///   - isPinned: Whether the workspace is pinned.
     ///   - panes: The workspace's pane nodes.
     ///   - layout: The split-layout tree, or `nil` when unavailable.
+    ///   - zoomedPaneID: The zoomed pane, or `nil` when none is zoomed.
     public init(
         workspaceID: UUID,
         index: Int,
@@ -42,7 +46,8 @@ public struct ControlSystemTreeWorkspaceNode: Sendable, Equatable {
         isSelected: Bool,
         isPinned: Bool,
         panes: [ControlSystemTreePaneNode],
-        layout: ControlSystemTreeLayoutNode? = nil
+        layout: ControlSystemTreeLayoutNode? = nil,
+        zoomedPaneID: UUID? = nil
     ) {
         self.workspaceID = workspaceID
         self.index = index
@@ -52,5 +57,6 @@ public struct ControlSystemTreeWorkspaceNode: Sendable, Equatable {
         self.isPinned = isPinned
         self.panes = panes
         self.layout = layout
+        self.zoomedPaneID = zoomedPaneID
     }
 }

@@ -35,11 +35,14 @@ public indirect enum ControlSystemTreeLayoutNode: Sendable, Equatable {
     case pane(paneID: UUID)
 
     /// A split of exactly two children along `orientation` at `ratio` (the
-    /// divider position, 0…1).
+    /// divider position, 0…1). `splitID` is the Bonsplit split id, emitted as
+    /// the node's `id` so a consumer can address the divider with
+    /// `pane.set_split_ratio`; `nil` omits the key.
     case split(
         orientation: SplitOrientation,
         ratio: Double,
         first: ControlSystemTreeLayoutNode,
-        second: ControlSystemTreeLayoutNode
+        second: ControlSystemTreeLayoutNode,
+        splitID: UUID? = nil
     )
 }
