@@ -203,7 +203,8 @@ private struct SceneNodeContent: View {
 
     /// Applies the node's style props in one fixed, documented order:
     /// font → color → lineLimit/truncation → fixedSize → padding →
-    /// background → cornerRadius → border → frame → opacity → cursor → tap.
+    /// background → cornerRadius → border → frame → opacity → cursor →
+    /// dragPayload → tap.
     @ViewBuilder
     private func styled(_ view: some View) -> some View {
         // Hover-revealed children (a row's close button): present only while
@@ -219,6 +220,10 @@ private struct SceneNodeContent: View {
             .modifier(SceneTrailingFade(node: node))
             .modifier(SceneBoxStyle(node: node))
             .modifier(SceneCursor(node: node))
+            // `.dragPayload`: a native drag out of the sidebar (inert unless
+            // the host offers drag destinations). Inside a `Reorderable` the
+            // row's reorder gesture outranks it; the column carries out instead.
+            .modifier(SceneDragOut(node: node))
             // A truncating Text and a Spacer are both "flexible" to HStack
             // layout, which would split the width between them and truncate
             // the text at half the row. Truncating text therefore outranks

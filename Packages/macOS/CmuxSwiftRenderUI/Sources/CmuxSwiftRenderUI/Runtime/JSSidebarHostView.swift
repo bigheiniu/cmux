@@ -56,6 +56,8 @@ public struct JSSidebarHostView: View {
                 SceneNodeView(nodeId: rootId)
                     .environment(\.sceneStore, engine.store)
                     .environment(\.sceneEventSink, engine.eventSink)
+                    // `.dragPayload` nodes start native drags through the host.
+                    .environment(\.sidebarActionDispatch, dispatch)
                     .preference(
                         key: CustomSidebarSurfacePreferenceKey.self,
                         value: engine.store?.node(rootId)?.string("surface")
@@ -122,7 +124,7 @@ final class JSSidebarEngine {
             // "edit" fires on every keystroke of a live search field.
             // Drag feedback is informational, including when list disposal
             // clears it while an unrelated editor remains active.
-            if event != "submit", event != "cancel", event != "edit", event != "dragChange",
+            if SceneEventSink.blursActiveEditor(event),
                let window = NSApp.keyWindow,
                window.firstResponder is NSTextView {
                 window.makeFirstResponder(nil)

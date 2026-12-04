@@ -188,6 +188,27 @@
     return String(v);
   }
 
+  // `.dragPayload(value)`: an opaque string the host hands to whatever the
+  // node is dropped on. Non-string values (objects, arrays, numbers) are
+  // JSON-encoded so `{session: "x"}` arrives as `{"session":"x"}`.
+  function encodeDragPayload(v) {
+    if (v === null || v === undefined || v === false) return null;
+    if (typeof v === "string") return v;
+    try {
+      return JSON.stringify(v);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setDragPayload(id, value) {
+    if (typeof value === "function") {
+      setProp(id, "dragPayload", () => encodeDragPayload(value()));
+    } else {
+      setProp(id, "dragPayload", encodeDragPayload(value));
+    }
+  }
+
   const chainableProps = [
     "font", "color", "padding", "background", "cornerRadius", "opacity",
     "bold", "italic", "monospaced", "lineLimit", "spacing", "size",
@@ -244,6 +265,17 @@
       setProp(id, "doubleTappable", true);
       return handle;
     };
+    handle.dragPayload = (value) => {
+      setDragPayload(id, value);
+      return handle;
+    };
+    // Called with the payload when the node is dragged out of the sidebar
+    // (the drop itself arrives as the `sidebar.pane_drop` event).
+    handle.onDragOut = (fn) => {
+      handlers[id] = handlers[id] || {};
+      handlers[id].dragOut = fn;
+      return handle;
+    };
     // Right-click menu: the items (Button / Menu / Divider / Text) become a
     // contextMenu child node; the host renders it as the view's context menu
     // instead of inline content.
@@ -262,6 +294,10 @@
         handlers[id] = handlers[id] || {};
         handlers[id][key === "onTap" ? "tap" : "move"] = value;
         if (key === "onTap") setProp(id, "tappable", true);
+        continue;
+      }
+      if (key === "dragPayload") {
+        setDragPayload(id, value);
         continue;
       }
       setProp(id, key, value);
@@ -513,6 +549,7 @@
       nodeHandlers.dragChange(state);
     }
     if (event === "doubletap" && nodeHandlers.doubletap) nodeHandlers.doubletap(payload);
+    if (event === "dragOut" && nodeHandlers.dragOut) nodeHandlers.dragOut(payload ? payload.payload : null);
     if (event === "submit" && nodeHandlers.submit) nodeHandlers.submit(payload ? payload.text : "");
     if (event === "cancel" && nodeHandlers.cancel) nodeHandlers.cancel(payload);
     if (event === "edit" && nodeHandlers.edit) nodeHandlers.edit(payload ? payload.text : "");

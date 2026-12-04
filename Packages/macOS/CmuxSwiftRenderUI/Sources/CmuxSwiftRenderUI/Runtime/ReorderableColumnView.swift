@@ -55,6 +55,11 @@ private final class ReorderDragModel {
     var coarseIndexByRow: [String: Int] = [:]
     var coarseSource = 0
     var coarseTarget = 0
+
+    /// The gesture whose row was carried out of the column into a native
+    /// drag (`.dragPayload`). AppKit owns that drag; any further updates from
+    /// the same SwiftUI gesture are ignored until it ends or a new one starts.
+    @ObservationIgnored var carriedOutStart: CGPoint?
 }
 
 /// A vertically reorderable column of scene rows with Arc-style drag feedback:
@@ -71,7 +76,10 @@ struct ReorderableColumnView: View {
 
     @Environment(\.sceneStore) private var store
     @Environment(\.sceneEventSink) private var sink
+    @Environment(\.sidebarActionDispatch) private var dispatch
     @State private var model = ReorderDragModel()
+    /// Per-row AppKit anchors a carried-out row's native drag starts from.
+    @State private var dragAnchors = SceneDragAnchors()
     @State private var localOrder: [String]?
     // Deliberately NOT @State: slot heights change EVERY FRAME during the
     // accordion fold, and observing them would re-render the whole column
@@ -109,9 +117,12 @@ struct ReorderableColumnView: View {
                     model: model,
                     spacing: rowSpacing
                 )
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                    rowHeights.record(childId, height)
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                    rowHeights.record(childId, size)
                 }
+                // Behind the row in the gesture's coordinate space, so a
+                // carried-out drag image lines up with the lifted row.
+                .background(SceneDragAnchorView(anchors: dragAnchors, id: childId))
                 // A `fixed` row is not draggable itself (masking to
                 // .subviews keeps its taps/chevrons working) UNLESS it is a
                 // block head (`fixed` + `block`): grabbing a head drags the
@@ -171,6 +182,7 @@ struct ReorderableColumnView: View {
     private func dragGesture(childId: String) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
+                if model.carriedOutStart == value.startLocation { return }
                 let order = displayOrder
                 if model.isCancelling { return }
                 if model.draggedId == nil {
@@ -220,6 +232,7 @@ struct ReorderableColumnView: View {
                     installEscapeMonitor()
                 }
                 guard model.draggedId == childId else { return }
+                if carryOut(childId: childId, value: value) { return }
                 // Continuous: tracks the pointer, deliberately unanimated.
                 model.translation = value.translation.height
 
@@ -284,10 +297,36 @@ struct ReorderableColumnView: View {
                 }
                 reportDragFeedback(childId: childId, order: order)
             }
-            .onEnded { _ in
+            .onEnded { value in
+                if model.carriedOutStart == value.startLocation {
+                    model.carriedOutStart = nil
+                    return
+                }
                 guard model.draggedId == childId, !model.isCancelling else { return }
                 drop(childId: childId)
             }
+    }
+
+    /// A row with `.dragPayload` dragged sideways out of the column leaves the
+    /// list: the reorder is cancelled (the rows spring home, no `move`) and the
+    /// host starts a native drag that pane drop targets accept. Vertical drags
+    /// never carry out, so in-list reorder and refile keep working.
+    private func carryOut(childId: String, value: DragGesture.Value) -> Bool {
+        guard let rowNode = store?.node(childId),
+              let payload = rowNode.string("dragPayload"), !payload.isEmpty,
+              dispatch.beginPayloadDrag != nil else { return false }
+        let size = rowHeights.size(childId)
+        guard SceneDragOutMath.leavesColumn(pointerX: value.location.x, columnWidth: size.width) else { return false }
+        guard SceneDragOutStarter.start(
+            node: rowNode, payload: payload,
+            anchor: dragAnchors.view(for: childId),
+            location: value.location, grab: value.startLocation,
+            size: size, store: store, dispatch: dispatch, sink: sink
+        ) else { return false }
+        Self.debugLog("carry out id=\(childId)")
+        model.carriedOutStart = value.startLocation
+        cancelDrag()
+        return true
     }
 
     /// Escape cancels an in-flight drag: the dragged rows spring back to
@@ -494,14 +533,18 @@ struct ReorderableColumnView: View {
 /// main thread.)
 @MainActor
 final class RowHeightsBox {
-    private var heights: [String: CGFloat] = [:]
+    private var sizes: [String: CGSize] = [:]
 
-    func record(_ id: String, _ height: CGFloat) {
-        heights[id] = height
+    func record(_ id: String, _ size: CGSize) {
+        sizes[id] = size
     }
 
     func height(_ id: String) -> CGFloat {
-        heights[id] ?? 0
+        sizes[id]?.height ?? 0
+    }
+
+    func size(_ id: String) -> CGSize {
+        sizes[id] ?? .zero
     }
 }
 
