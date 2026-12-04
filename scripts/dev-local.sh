@@ -9,8 +9,9 @@
 #   CMUX_TAG                 tag name (default: yc) -> app "cmux DEV yc", bundle com.cmuxterm.app.debug.yc
 #   CMUX_DEV_SIGN_IDENTITY   code-signing certificate (default: "Floe Local Signing")
 #   CMUX_WATCH_INTERVAL      poll seconds for --watch (default: 2)
-#   CMUX_DEV_INSTALL_APP     also install the build here (default: /Applications/cmux.app;
+#   CMUX_DEV_INSTALL_APP     also install the build here (default: /Applications/bmux.app;
 #                            only replaces an app with this tag's bundle id; empty = off)
+#   CMUX_DEV_APP_NAME        name shown in the Dock, menu bar and Spotlight (default: bmux)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,7 +32,10 @@ trap 'rm -f "$STAMP"' EXIT
 # The build is also installed as INSTALL_APP so Spotlight/Dock find it as "cmux".
 # Only an app carrying this tag's debug bundle id is ever replaced, never the
 # release cmux (com.cmuxterm.app). CMUX_DEV_INSTALL_APP= (empty) disables it.
-INSTALL_APP="${CMUX_DEV_INSTALL_APP-/Applications/cmux.app}"
+INSTALL_APP="${CMUX_DEV_INSTALL_APP-/Applications/bmux.app}"
+APP_DISPLAY_NAME="${CMUX_DEV_APP_NAME:-bmux}"
+# Earlier installs of this tag lived here; moved to the Trash once bmux.app is in place.
+LEGACY_INSTALL_APPS=(/Applications/cmux.app)
 BUILT_APP="$HOME/Library/Developer/Xcode/DerivedData/cmux-$TAG/Build/Products/Debug/cmux DEV $TAG.app"
 TAG_BUNDLE_ID="com.cmuxterm.app.debug.$TAG"
 
@@ -46,11 +50,25 @@ install_app() {
     fi
   fi
   osascript -e "quit app id \"$TAG_BUNDLE_ID\"" >/dev/null 2>&1 || true
-  for _ in $(seq 1 20); do pgrep -f "cmux DEV $TAG.app/Contents/MacOS|$INSTALL_APP/Contents/MacOS" >/dev/null || break; sleep 0.5; done
+  for _ in $(seq 1 20); do pgrep -f "cmux DEV $TAG.app/Contents/MacOS|$INSTALL_APP/Contents/MacOS|/Applications/cmux.app/Contents/MacOS/cmux DEV" >/dev/null || break; sleep 0.5; done
   rm -rf "$INSTALL_APP.new"
   ditto "$BUILT_APP" "$INSTALL_APP.new"
+  # Show as "$APP_DISPLAY_NAME"; editing Info.plist breaks the seal, so re-sign the
+  # outer bundle with the same identity, keeping its entitlements and flags.
+  local plist="$INSTALL_APP.new/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName $APP_DISPLAY_NAME" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_DISPLAY_NAME" "$plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $APP_DISPLAY_NAME" "$plist"
+  codesign --force --sign "$CMUX_DEV_SIGN_IDENTITY" \
+    --preserve-metadata=identifier,entitlements,requirements,flags,runtime "$INSTALL_APP.new" >/dev/null
   rm -rf "$INSTALL_APP"
   mv "$INSTALL_APP.new" "$INSTALL_APP"
+  for legacy in "${LEGACY_INSTALL_APPS[@]}"; do
+    [[ "$legacy" != "$INSTALL_APP" && -e "$legacy" ]] || continue
+    [[ "$(defaults read "$legacy/Contents/Info.plist" CFBundleIdentifier 2>/dev/null)" == "$TAG_BUNDLE_ID" ]] || continue
+    osascript -e "tell application \"Finder\" to delete POSIX file \"$legacy\"" >/dev/null 2>&1 \
+      && echo "==> moved old install $legacy to the Trash"
+  done
   mdimport "$INSTALL_APP" 2>/dev/null || true
   open "$INSTALL_APP"
 }
