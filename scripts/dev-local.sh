@@ -38,6 +38,9 @@ APP_DISPLAY_NAME="${CMUX_DEV_APP_NAME:-bmux}"
 # Earlier installs of this tag lived here; moved to the Trash once bmux.app is in place.
 LEGACY_INSTALL_APPS=(/Applications/cmux.app)
 CONFIG="${CMUX_DEV_CONFIG:-Release}"
+# The Cloud tunnel (wireguard-go) needs Go, which a Release build otherwise
+# requires; this fork does not use Cloud, so build without it unless asked.
+export CMUX_WIREGUARD_GO_REQUIRE="${CMUX_WIREGUARD_GO_REQUIRE:-0}"
 BUILT_APP="$HOME/Library/Developer/Xcode/DerivedData/cmux-$TAG/Build/Products/$CONFIG/cmux DEV $TAG.app"
 TAG_BUNDLE_ID="com.cmuxterm.app.debug.$TAG"
 
