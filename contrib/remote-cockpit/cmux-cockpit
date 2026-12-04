@@ -1122,24 +1122,54 @@ def regroup(host, name, dest):
         pass
 
 
+PINNED = "\u2605"
+
+
+def session_names(path, tree):
+    node = tree
+    for part in path.split("/"):
+        node = (node.get("children") or {}).get(part) or {}
+    out, stack = [], [node]
+    while stack:
+        n = stack.pop()
+        out.extend(x["name"] for x in n.get("sessions", []))
+        stack.extend((n.get("children") or {}).values())
+    return out
+
+
 def tree_feed(tree_data, st, now):
     tree = (tree_data or {}).get("tree") or {}
     n_slots = slot_count(st)
     slot_of = {name: i + 1 for i, name in enumerate(st["slots"][:n_slots]) if name}
+    agents = (tree_data or {}).get("agents") or {}
     rows = []
+    # Sessions that want you (a pending prompt, or finished and not looked at)
+    # pinned on top; they also stay in their own folders.
+    need = sorted((n for n, a in agents.items() if a in ("waiting", "done")),
+                  key=lambda n: (agents[n] != "waiting", n))
+    if need:
+        rows.append({"id": "f:" + PINNED, "kind": "folder", "level": 0, "name": "Needs you", "path": PINNED,
+                     "count": len(need), "anc": [], "pinned": True, "ungrouped": False,
+                     "waiting": sum(agents[n] == "waiting" for n in need), "working": 0})
+        for n in need:
+            rows.append({"id": "n:" + n, "kind": "session", "level": 1, "name": n, "anc": [PINNED],
+                         "attached": False, "age": "", "idle": False, "slot": slot_of.get(n, 0),
+                         "agent": agents[n]})
     # Every row with its ancestor folders: the sidebar folds locally, so a click
     # on a folder redraws in the same frame instead of waiting for a round trip.
     for r in flatten(tree, lambda p: True, "")[:600]:
         if r["kind"] == "folder":
             rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"], "name": r["name"],
                          "path": r["path"], "count": r["count"], "anc": r["anc"],
-                         "ungrouped": r["name"] == UNGROUPED})
+                         "ungrouped": r["name"] == UNGROUPED,
+                         "waiting": sum(agents.get(n) == "waiting" for n in session_names(r["path"], tree)),
+                         "working": sum(agents.get(n) == "working" for n in session_names(r["path"], tree))})
         else:
             s = r["s"]
             idle = max(0, now - s["activity"])
             rows.append({"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
                          "anc": r["anc"], "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
-                         "slot": slot_of.get(r["name"], 0)})
+                         "slot": slot_of.get(r["name"], 0), "agent": agents.get(r["name"], "")})
     return rows
 
 
@@ -1369,7 +1399,65 @@ def emit(obj):
     except (BrokenPipeError, OSError):
         os._exit(0)
 
+PANE_FMT = "#{session_name}\t#{pane_id}\t#{pane_title}\t#{session_attached}"
+UTF8_ENV = dict(os.environ, LC_ALL="C.UTF-8")
+# Claude Code's own prompts when it stops for you (permissions, questions, plans).
+ASK = re.compile(r"Do you want to|Would you like to|Do you want me to|\u276f 1\.|Esc to cancel|\(y/n\)")
+
+class Agents:
+    """Per-session Claude Code state from pane titles (spinner = working,
+    \u2733 = idle) plus a short capture of idle panes to spot a pending prompt.
+    A session that went working -> idle stays "done" until someone attaches."""
+    def __init__(self):
+        self.prev, self.unread, self.tick, self.asking = {}, set(), 0, set()
+
+    def poll(self):
+        self.tick += 1
+        r = subprocess.run(["tmux", "-u", "list-panes", "-a", "-F", PANE_FMT], capture_output=True,
+                           env=UTF8_ENV)
+        if r.returncode != 0:
+            return {}
+        rank = {"waiting": 3, "working": 2, "idle": 1}
+        state, attached, idle_panes = {}, set(), []
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) != 4:
+                continue
+            sess, pane, title, att = p
+            if att not in ("", "0"):
+                attached.add(sess)
+            c = title[:1]
+            if "\u2800" <= c <= "\u28ff":
+                st = "working"
+            elif c == "\u2733":
+                st = "idle"
+                idle_panes.append((sess, pane))
+            else:
+                continue
+            if rank[st] > rank.get(state.get(sess), 0):
+                state[sess] = st
+        if self.tick % 2 == 1:  # captures are the costly part: every other tick
+            asking = set()
+            for sess, pane in idle_panes:
+                c = subprocess.run(["tmux", "-u", "capture-pane", "-p", "-t", pane, "-S", "-14"],
+                                   capture_output=True, env=UTF8_ENV)
+                if c.returncode == 0 and ASK.search(c.stdout.decode("utf-8", "replace")):
+                    asking.add(sess)
+            self.asking = asking
+        for sess in self.asking:
+            if state.get(sess) == "idle":
+                state[sess] = "waiting"
+        for sess, st in state.items():
+            if self.prev.get(sess) == "working" and st == "idle":
+                self.unread.add(sess)
+            if st != "idle" or sess in attached:
+                self.unread.discard(sess)
+        self.unread &= set(state)
+        self.prev = dict(state)
+        return {k: ("done" if k in self.unread else v) for k, v in state.items()}
+
 def tree_loop(script):
+    agents = Agents()
     script = os.path.expanduser(script)
     mod = None
     if os.path.exists(script):
@@ -1396,7 +1484,11 @@ def tree_loop(script):
         else:
             tree = {"children": {}, "sessions": [
                 {"name": n, "windows": int(w), "attached": int(a) > 0, "activity": int(t)} for n, w, a, t in rows]}
-        emit({"tree": tree, "n": len(rows), "now": int(time.time())})
+        try:
+            ag = agents.poll()
+        except Exception:
+            ag = {}
+        emit({"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag})
         time.sleep(3)
 
 TS = re.compile(rb'"timestamp":"([^"]+)"')

@@ -28,6 +28,9 @@ function setAllFolders(open) {
 // shows at once; the feeder rewrites tmux-groups.conf and the next tree push
 // confirms it (a pending move is dropped once the feed agrees).
 const [pendingMoves, setPendingMoves] = signal({}); // session name -> folder path
+const PINNED = "\u2605"; // the "Needs you" folder: always open, not a drop target
+const AGENT_GLYPH = { working: "\u25D0", waiting: "\u25C6", done: "\u2713" };
+const AGENT_COLOR = { working: "#5A8DEE", waiting: "orange", done: "green" };
 const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
 const allRows = computed(() => {
   let rows = feed()?.rows ?? [];
@@ -47,7 +50,7 @@ const allRows = computed(() => {
 });
 const visibleRows = computed(() => {
   const open = openSet();
-  return allRows().filter((r) => (r.anc ?? []).every((a) => open.has(a)));
+  return allRows().filter((r) => (r.anc ?? []).every((a) => a === PINNED || open.has(a)));
 });
 function onTreeMove(id, index) {
   const rows = visibleRows();
@@ -57,7 +60,7 @@ function onTreeMove(id, index) {
   const above = rest[index - 1];
   if (!above) return;
   const dest = above.kind === "folder" ? above.path : folderOf(above);
-  if (!dest || dest === folderOf(dragged)) return;
+  if (!dest || dest === PINNED || dest === folderOf(dragged)) return;
   const destRow = rest.find((r) => r.kind === "folder" && r.path === dest);
   setPendingMoves({ ...pendingMoves(), [dragged.name]: dest });
   if (!openSet().has(dest)) toggleFolder(dest);
@@ -153,7 +156,10 @@ function treeRow(r) {
     Text(() => {
       const row = r();
       const indent = "  ".repeat(row.level);
-      if (row.kind === "folder") return `${indent}${openSet().has(row.path) ? "▾" : "▸"} ${row.name}/`;
+      if (row.kind === "folder") {
+        if (row.pinned) return `${indent}\u2605 ${row.name}`;
+        return `${indent}${openSet().has(row.path) ? "▾" : "▸"} ${row.name}/`;
+      }
       return `${indent}  ${row.name}`;
     })
       .font(12)
@@ -162,11 +168,24 @@ function treeRow(r) {
       .weight(() => (r().kind === "folder" ? "semibold" : "regular"))
       .color(() => {
         const row = r();
-        if (row.kind === "folder") return row.ungrouped ? "orange" : "blue";
+        if (row.kind === "folder") return row.pinned ? "orange" : row.ungrouped ? "orange" : "blue";
         if (row.slot) return "primary";
         return row.idle ? "secondary" : "primary";
       }),
     Spacer(),
+    Text(() => {
+      const row = r();
+      if (row.kind === "folder") return row.waiting ? `\u25C6${row.waiting}` : row.working ? `\u25D0${row.working}` : "";
+      return AGENT_GLYPH[row.agent] ?? "";
+    })
+      .font(11)
+      .fixedSize()
+      .layoutPriority(2)
+      .color(() => {
+        const row = r();
+        if (row.kind === "folder") return row.waiting ? "orange" : "#5A8DEE";
+        return AGENT_COLOR[row.agent] ?? "secondary";
+      }),
     Text(() => {
       const row = r();
       if (row.kind === "folder") return `${row.count}`;
@@ -187,8 +206,9 @@ function treeRow(r) {
     .fixed(() => r().kind === "folder")
     .onTap(() => {
       const row = r();
-      if (row.kind === "folder") toggleFolder(row.path);
-      else send(`put:${row.name}`);
+      if (row.kind === "folder") {
+        if (!row.pinned) toggleFolder(row.path);
+      } else send(`put:${row.name}`);
     })
     .contextMenu(
       // Row keys encode the kind, so the menu shape can be fixed per row.
