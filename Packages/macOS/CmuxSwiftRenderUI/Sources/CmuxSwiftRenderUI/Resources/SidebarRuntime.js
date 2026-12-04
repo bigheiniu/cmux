@@ -311,6 +311,10 @@
   g.HStack = container("hstack");
   g.ZStack = container("zstack");
   g.LazyVStack = container("lazyVStack");
+  // Stacked sections with draggable dividers; each section scrolls. Props:
+  // id (persistence key), fractions ("0.2,0.2": default heights of all but
+  // the last section, which takes the rest). Needs a root with fill: true.
+  g.VSplit = container("vsplit");
   g.Group = container("group");
 
   g.Text = (text, props) => {

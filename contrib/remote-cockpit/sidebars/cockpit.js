@@ -256,14 +256,17 @@ function views() {
   ]);
 }
 
+const tree = () =>
+  Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow);
+
+// Views | slots | tree as resizable sections (drag the dividers; heights are
+// remembered). Older cmux builds without VSplit get the plain stacked column.
 sidebar(() =>
-  VStack({ spacing: 4 }, [
-    header(),
-    startButton(),
-    views(),
-    Divider(),
-    slots(),
-    Divider(),
-    Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow),
-  ])
+  typeof VSplit === "function"
+    ? VStack({ spacing: 4, fill: true }, [
+        header(),
+        startButton(),
+        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), tree()]),
+      ])
+    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), tree()])
 );

@@ -11,6 +11,16 @@ public struct CustomSidebarSurfacePreferenceKey: PreferenceKey {
     }
 }
 
+/// Whether a JS sidebar's root asks to fill the sidebar height (`fill: true`
+/// on the root node) instead of scrolling as one column. A filling root lays
+/// out its own scroll regions, e.g. with `VSplit`.
+public struct CustomSidebarFillsHeightPreferenceKey: PreferenceKey {
+    public static let defaultValue = false
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 /// Mounts one `.js` custom sidebar: owns its ``SidebarJSRuntime`` and renders
 /// its retained scene.
 ///
@@ -49,6 +59,10 @@ public struct JSSidebarHostView: View {
                     .preference(
                         key: CustomSidebarSurfacePreferenceKey.self,
                         value: engine.store?.node(rootId)?.string("surface")
+                    )
+                    .preference(
+                        key: CustomSidebarFillsHeightPreferenceKey.self,
+                        value: engine.store?.node(rootId)?.bool("fill") ?? false
                     )
             } else {
                 Color.clear.frame(height: 1)

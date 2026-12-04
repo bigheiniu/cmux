@@ -20,6 +20,8 @@ public struct CustomSidebarContentView: View {
     private let dispatch: SidebarActionDispatch
     private let contentInsets: CustomSidebarContentInsets
     private let dataContext: [String: SwiftValue]
+    /// Set by a JS sidebar whose root has `fill: true`.
+    @State private var jsFillsHeight = false
 
     /// Creates the sidebar presentation for a loaded file state.
     ///
@@ -93,7 +95,25 @@ public struct CustomSidebarContentView: View {
             // The reactive JS runtime: program runs once, data flows as
             // per-key diffs, and rows keep stable identity (so the
             // Reorderable drag survives live data updates).
-            scrollWrap(JSSidebarHostView(source: source, dataContext: dataContext, dispatch: dispatch))
+            // A root with `fill: true` gets the viewport height and owns its
+            // scrolling (e.g. a `VSplit` of independently scrolling sections);
+            // the ScrollView stays mounted either way so the runtime keeps its
+            // identity when the flag flips.
+            GeometryReader { geo in
+                scrollWrap(
+                    JSSidebarHostView(source: source, dataContext: dataContext, dispatch: dispatch)
+                        .frame(
+                            height: jsFillsHeight
+                                ? max(0, geo.size.height - contentInsets.top - contentInsets.bottom - 24)
+                                : nil,
+                            alignment: .top
+                        )
+                )
+                .scrollDisabled(jsFillsHeight)
+            }
+            .onPreferenceChange(CustomSidebarFillsHeightPreferenceKey.self) { fills in
+                jsFillsHeight = fills
+            }
         case let .failed(message):
             scrollWrap(errorView(message))
         }

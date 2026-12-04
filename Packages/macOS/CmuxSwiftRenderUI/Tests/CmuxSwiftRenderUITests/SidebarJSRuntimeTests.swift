@@ -10,6 +10,24 @@ struct SidebarJSRuntimeTests {
         for _ in 0..<5 { await Task.yield() }
     }
 
+    @Test func vsplitBuildsSectionsUnderAFillingRoot() {
+        let runtime = SidebarJSRuntime()
+        #expect(runtime.start(source: """
+        sidebar(() => VStack({ fill: true }, [
+            Text("head"),
+            VSplit({ id: "main", fractions: "0.2,0.3" }, [Text("a"), Text("b"), Text("c")]),
+        ]))
+        """))
+        #expect(runtime.errorMessage == nil)
+        let root = runtime.store.rootId.flatMap { runtime.store.node($0) }
+        #expect(root?.bool("fill") == true)
+        let split = root?.children.last.flatMap { runtime.store.node($0) }
+        #expect(split?.type == "vsplit")
+        #expect(split?.string("id") == "main")
+        #expect(split?.string("fractions") == "0.2,0.3")
+        #expect(split?.children.compactMap { runtime.store.node($0)?.string("text") } == ["a", "b", "c"])
+    }
+
     @Test func buildsRetainedScene() {
         let runtime = SidebarJSRuntime()
         let ok = runtime.start(source: """

@@ -164,6 +164,8 @@ private struct SceneNodeContent: View {
             SceneTextFieldView(node: node, sink: sink, autofocusGate: store?.autofocusGate)
         case "reorderable":
             ReorderableColumnView(node: node)
+        case "vsplit":
+            SceneVSplitView(node: node)
         default:
             EmptyView()
         }
