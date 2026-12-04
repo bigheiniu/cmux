@@ -1437,6 +1437,13 @@ def stats_feed(data, online):
         out["costNote"] = f"{int((time.time() - cc.get('at', time.time())) / 60)}m ago"
     elif cc.get("running"):
         out["costNote"] = "ccusage running…"
+    blk = cc.get("block") or {}
+    left = blk.get("end", 0) - time.time()
+    if blk and left > 0:
+        out["blockCost"] = f"${blk['cost']:,.0f}"
+        out["blockRate"] = f"${blk['rate']:,.0f}/h"
+        out["blockLeft"] = f"{int(left // 3600)}h{int(left % 3600 // 60):02d}m"
+        out["blockFrac"] = max(0.0, min(1.0, 1 - left / (5 * 3600)))
     if cc.get("month_tokens"):
         out["monthTok"] = human(cc["month_tokens"])
         out["monthCost"] = f"${cc['month_cost']:,.0f}"
@@ -2030,6 +2037,7 @@ class Usage:
 
 CC_FILE = os.path.join(CACHE, "ccusage-today.json")
 CC_PID = os.path.join(CACHE, "ccusage.pid")
+CC_BLOCK = os.path.join(CACHE, "ccusage-block.json")
 
 def ccusage_status():
     out = {}
@@ -2056,6 +2064,14 @@ def ccusage_status():
         out["at"] = st.st_mtime
     except (OSError, ValueError):
         pass
+    try:  # the current 5-hour billing block
+        b = next((x for x in json.load(open(CC_BLOCK)).get("blocks", []) if x.get("isActive")), None)
+        if b:
+            end = datetime.datetime.fromisoformat(b["endTime"].replace("Z", "+00:00")).timestamp()
+            out["block"] = {"cost": b.get("costUSD") or 0, "rate": (b.get("burnRate") or {}).get("costPerHour") or 0,
+                            "end": end, "tokens": b.get("totalTokens") or 0}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
     return out
 
 def ccusage_refresh(every=1800):
@@ -2071,7 +2087,10 @@ def ccusage_refresh(every=1800):
         return
     since = datetime.date.today().replace(day=1).strftime("%Y%m%d")  # month-to-date; today is one row
     tmp = CC_FILE + ".tmp"
-    cmd = "nice -n 19 %s daily --json --offline --since %s > %s && mv %s %s" % (exe, since, tmp, tmp, CC_FILE)
+    btmp = CC_BLOCK + ".tmp"
+    cmd = ("nice -n 19 %s daily --json --offline --since %s > %s && mv %s %s; "
+           "nice -n 19 %s blocks --active --json --offline > %s && mv %s %s"
+           % (exe, since, tmp, tmp, CC_FILE, exe, btmp, btmp, CC_BLOCK))
     env = dict(os.environ)
     env["PATH"] = os.path.dirname(exe) + ":" + env.get("PATH", "")
     p = subprocess.Popen(["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

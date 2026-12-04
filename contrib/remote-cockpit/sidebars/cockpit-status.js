@@ -54,6 +54,14 @@ sidebar(() =>
     usage("Today", () => st().tokShort, () => st().cost),
     sep(),
     usage("Month", () => st().monthTok, () => st().monthCost),
+    sep(),
+    // The 5-hour usage block: spend so far, burn rate, time until it resets.
+    HStack({ spacing: 5 }, [
+      Image("timer").font(10).secondary(),
+      meter(() => st().blockFrac),
+      Text(() => st().blockCost ?? "–").font(11).monospaced().weight("semibold"),
+      Text(() => (st().blockRate ? `${st().blockRate} · resets ${st().blockLeft}` : "")).font(11).secondary(),
+    ]).fixedSize(),
     Spacer(),
     HStack({ spacing: 6 }, [
       Image("sparkles").font(10).color("#BF5AF2"),
