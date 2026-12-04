@@ -8,6 +8,76 @@
 const feed = () => (data.feeds() ?? {}).cockpit;
 const send = (value) => cmux("sidebar.feed.emit", { key: "cockpit", value: value });
 
+// Folding and slot targeting are local and instant; the feeder only persists
+// them. The feed carries every row with its ancestor folders (`anc`).
+const [openLocal, setOpenLocal] = signal(null); // Set of open folder paths, once touched
+const openSet = () => openLocal() ?? new Set(feed()?.open ?? []);
+function toggleFolder(path) {
+  const next = new Set(openSet());
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  setOpenLocal(next);
+  send("setopen:" + JSON.stringify(Array.from(next)));
+}
+function setAllFolders(open) {
+  const next = new Set(open ? (feed()?.rows ?? []).filter((r) => r.kind === "folder").map((r) => r.path) : []);
+  setOpenLocal(next);
+  send("setopen:" + JSON.stringify(Array.from(next)));
+}
+// Drag a session onto a folder (or among its sessions) to refile it. The move
+// shows at once; the feeder rewrites tmux-groups.conf and the next tree push
+// confirms it (a pending move is dropped once the feed agrees).
+const [pendingMoves, setPendingMoves] = signal({}); // session name -> folder path
+const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
+const allRows = computed(() => {
+  let rows = feed()?.rows ?? [];
+  const moves = pendingMoves();
+  const names = Object.keys(moves);
+  if (!names.length) return rows;
+  for (const name of names) {
+    const cur = rows.find((r) => r.kind === "session" && r.name === name);
+    const dest = rows.find((r) => r.kind === "folder" && r.path === moves[name]);
+    if (!cur || !dest || folderOf(cur) === dest.path) continue;
+    rows = rows.filter((r) => r !== cur);
+    const at = rows.indexOf(dest) + 1;
+    const moved = { ...cur, level: dest.level + 1, anc: [...(dest.anc ?? []), dest.path] };
+    rows = [...rows.slice(0, at), moved, ...rows.slice(at)];
+  }
+  return rows;
+});
+const visibleRows = computed(() => {
+  const open = openSet();
+  return allRows().filter((r) => (r.anc ?? []).every((a) => open.has(a)));
+});
+function onTreeMove(id, index) {
+  const rows = visibleRows();
+  const dragged = rows.find((r) => r.id === id);
+  if (!dragged || dragged.kind !== "session") return;
+  const rest = rows.filter((r) => r.id !== id);
+  const above = rest[index - 1];
+  if (!above) return;
+  const dest = above.kind === "folder" ? above.path : folderOf(above);
+  if (!dest || dest === folderOf(dragged)) return;
+  const destRow = rest.find((r) => r.kind === "folder" && r.path === dest);
+  setPendingMoves({ ...pendingMoves(), [dragged.name]: dest });
+  if (!openSet().has(dest)) toggleFolder(dest);
+  send("move:" + JSON.stringify({ name: dragged.name, to: destRow?.ungrouped ? "" : dest }));
+}
+
+let activeOverride = null;
+const [activeTick, setActiveTick] = signal(0);
+function activeSlot() {
+  activeTick();
+  const real = feed()?.active ?? 0;
+  if (activeOverride !== null && activeOverride === real) activeOverride = null; // caught up
+  return activeOverride ?? real;
+}
+function targetSlot(i) {
+  activeOverride = i;
+  setActiveTick(activeTick() + 1);
+  send(`slot:${i}`);
+}
+
 // Shown until the first feed arrives: one tap starts the cockpit through the
 // "cockpit-start" automation rule (cmux-cockpit install-automation).
 function startButton() {
@@ -64,16 +134,16 @@ function slots() {
         .font("caption")
         .monospaced()
         .bold()
-        .color(() => (s().active ? "accent" : "secondary")),
+        .color(() => (activeSlot() === s().i ? "accent" : "secondary")),
       Text(() => s().name || "—").font("caption").lineLimit(1),
       Spacer(),
     ])
       .paddingHorizontal(8)
       .paddingVertical(2)
-      .background(() => (s().active ? "#5A8DEE33" : null))
+      .background(() => (activeSlot() === s().i ? "#5A8DEE33" : null))
       .cornerRadius(5)
       .hoverBackground("#8882")
-      .onTap(() => send(`slot:${s().i}`))
+      .onTap(() => targetSlot(s().i))
       .contextMenu([Button("Empty this slot", () => send(`clear:${s().i}`))])
   );
 }
@@ -83,7 +153,7 @@ function treeRow(r) {
     Text(() => {
       const row = r();
       const indent = "  ".repeat(row.level);
-      if (row.kind === "folder") return `${indent}${row.open ? "▾" : "▸"} ${row.name}/`;
+      if (row.kind === "folder") return `${indent}${openSet().has(row.path) ? "▾" : "▸"} ${row.name}/`;
       return `${indent}  ${row.name}`;
     })
       .font(12)
@@ -114,42 +184,66 @@ function treeRow(r) {
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
+    .fixed(() => r().kind === "folder")
     .onTap(() => {
       const row = r();
-      send(row.kind === "folder" ? `toggle:${row.path}` : `put:${row.name}`);
+      if (row.kind === "folder") toggleFolder(row.path);
+      else send(`put:${row.name}`);
     })
     .contextMenu(
       // Row keys encode the kind, so the menu shape can be fixed per row.
       r().kind === "folder"
-        ? [Button("Expand all", () => send("expand:all")), Button("Collapse all", () => send("collapse:all"))]
+        ? [Button("Expand all", () => setAllFolders(true)), Button("Collapse all", () => setAllFolders(false))]
         : [1, 2, 3, 4].map((i) => Button(`Open in slot ${i}`, () => send(`putin:${i - 1}:${r().name}`)))
     );
 }
 
-function workspaces() {
-  return ForEach({ items: () => data.workspaces() ?? [], key: (w) => w.id }, (w) =>
-    HStack({ spacing: 6 }, [
-      Circle({ size: 6 }).fill(() => (w().selected ? "accent" : "#8886")),
-      Text(() => w().title).font("caption").lineLimit(1),
+// Views: named sets of sessions in a layout. Switching detaches the old
+// view's tmux clients and attaches the new one's.
+const [viewOverride, setViewOverride] = signal(null);
+const currentView = () => {
+  const real = feed()?.view;
+  if (viewOverride() !== null && viewOverride() === real) setViewOverride(null);
+  return viewOverride() ?? real;
+};
+function views() {
+  return VStack({ spacing: 1 }, [
+    HStack({ spacing: 4 }, [
+      Text("VIEWS").font(10).weight("semibold").secondary(),
       Spacer(),
-    ])
-      .paddingHorizontal(8)
-      .paddingVertical(2)
-      .hoverBackground("#8882")
-      .cornerRadius(4)
-      .onTap(() => cmux("workspace.select", { workspace_id: w().id }))
-  );
+      Image("plus").font(11).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
+    ]).paddingHorizontal(8),
+    ForEach({ items: () => feed()?.views ?? [], key: (v) => v.name }, (v) =>
+      HStack({ spacing: 6 }, [
+        Circle({ size: 6 }).fill(() => (currentView() === v().name ? "accent" : "#8886")),
+        Text(() => v().name).font(12).weight(() => (currentView() === v().name ? "semibold" : "regular")).lineLimit(1).fixedSize(),
+        Text(() => v().sessions).font(11).secondary().lineLimit(1),
+        Spacer(),
+        Text(() => v().sketch).font(10).monospaced().secondary().fixedSize(),
+      ])
+        .paddingHorizontal(8)
+        .paddingVertical(2)
+        .cornerRadius(4)
+        .background(() => (currentView() === v().name ? "#5A8DEE22" : null))
+        .hoverBackground("#8882")
+        .cursor("pointer")
+        .onTap(() => {
+          setViewOverride(v().name);
+          send("view:" + v().name);
+        })
+        .contextMenu([Button("Delete view", () => send("delview:" + v().name)).destructive()])
+    ),
+  ]);
 }
 
 sidebar(() =>
   VStack({ spacing: 4 }, [
     header(),
     startButton(),
+    views(),
+    Divider(),
     slots(),
     Divider(),
-    LazyVStack({ spacing: 0 }, [ForEach({ items: () => feed()?.rows ?? [], key: (r) => r.id }, treeRow)]),
-    Divider(),
-    Text("Workspaces").font("caption").secondary().paddingHorizontal(8),
-    workspaces(),
+    Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow),
   ])
 );

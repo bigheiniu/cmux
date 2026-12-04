@@ -91,10 +91,26 @@ def load_state(host, tab):
     if st.get("layout") not in LAYOUTS:
         st["layout"] = DEFAULT_STATE["layout"]
     st["active"] = max(0, min(int(st.get("active", 0)), slot_count(st) - 1))
+    # Views: named (layout, slots) sets. The current one is mirrored in the
+    # top-level keys every other command already uses.
+    views = [v for v in (st.get("views") or []) if isinstance(v, dict) and isinstance(v.get("name"), str)]
+    if not views:
+        views = [{"name": "view 1"}]
+    st["views"] = views
+    if st.get("view") not in [v["name"] for v in views]:
+        st["view"] = views[0]["name"]
+    for v in views:
+        if v.get("layout") not in LAYOUTS:
+            v["layout"] = st["layout"] if v["name"] == st["view"] else DEFAULT_STATE["layout"]
+        v["slots"] = (list(v.get("slots") or (st["slots"] if v["name"] == st["view"] else [])) + [""] * MAX_SLOTS)[:MAX_SLOTS]
+        v["active"] = int(v.get("active", 0) or 0)
     return st
 
 
 def save_state(host, tab, st):
+    for v in st.get("views") or []:
+        if v.get("name") == st.get("view"):
+            v.update(layout=st["layout"], slots=list(st["slots"]), active=st["active"])
     p = state_path(host, tab)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -343,7 +359,7 @@ def cmd_up(a):
     native = not st.get("classic") and native_supported()
     save_state(host, tab, st)
     if native:
-        install_native_ui(st.get("bar_height", 52))
+        install_native_ui(st.get("bar_height", 30))
         ensure_feeder(host, tab)
     if stored in ours and not a.rebuild and not a.layout and panes_alive(rt):
         if getattr(a, "if_needed", False):
@@ -398,6 +414,53 @@ def assign(host, tab, slot, name):
         except (OSError, ValueError):
             pass
     return st
+
+
+def kick_slots(host, tab):
+    rt = runtime_dir(host, tab)
+    for i in range(MAX_SLOTS):
+        try:
+            os.kill(int((rt / f"slot{i}.pid").read_text()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+
+
+def switch_view(host, tab, name, create=False):
+    """Make view `name` current: its sessions attach, the old view's detach."""
+    st = load_state(host, tab)
+    names = [v["name"] for v in st["views"]]
+    if create:
+        n = len(names) + 1
+        while f"view {n}" in names:
+            n += 1
+        name = name or f"view {n}"
+        if name not in names:
+            st["views"].append({"name": name, "layout": st["layout"], "slots": [""] * MAX_SLOTS, "active": 0})
+    target = next((v for v in st["views"] if v["name"] == name), None)
+    if target is None or name == st["view"]:
+        save_state(host, tab, st)
+        return st
+    save_state(host, tab, st)  # sync the outgoing view first
+    old_layout = st["layout"]
+    st["view"], st["layout"], st["slots"] = name, target["layout"], list(target["slots"])
+    st["active"] = max(0, min(target.get("active", 0), slot_count(st) - 1))
+    save_state(host, tab, st)
+    if st["layout"] != old_layout:
+        spawn_rebuild(host, tab)
+    else:
+        kick_slots(host, tab)  # each slot's ssh dies (tmux detaches) and reattaches to the new name
+    return st
+
+
+def delete_view(host, tab, name):
+    st = load_state(host, tab)
+    if len(st["views"]) <= 1 or name not in [v["name"] for v in st["views"]]:
+        return
+    if name == st["view"]:
+        other = next(v["name"] for v in st["views"] if v["name"] != name)
+        st = switch_view(host, tab, other)
+    st["views"] = [v for v in st["views"] if v["name"] != name]
+    save_state(host, tab, st)
 
 
 def cmd_put(a):
@@ -476,8 +539,10 @@ def cmd_slot(a):
             continue
         # Always single-quote: zsh would expand a bare `=name` as a command path.
         quoted = "'" + ("" if force_create else "=") + name.replace("'", "'\\''") + "'"
-        remote = (f"tmux new-session -A -s {quoted}" if force_create
-                  else f"tmux attach-session -t {quoted}")
+        # -u: ssh does not forward the local UTF-8 locale, and without it tmux
+        # draws every non-ASCII cell (Claude Code's ⏺ ⎿ ─, CJK) as '_'.
+        remote = (f"tmux -u new-session -A -s {quoted}" if force_create
+                  else f"tmux -u attach-session -t {quoted}")
         force_create = False
         sys.stdout.write(RESET_TERM + f"\033[2mattaching {host}:{name} ...\033[0m\r\n")
         sys.stdout.flush()
@@ -547,12 +612,14 @@ def flatten(node, is_open, match, level=0, path=()):
         if match and not sub:
             continue
         rows.append({"kind": "folder", "level": level, "name": name, "path": "/".join(p),
-                     "count": node_count(child), "open": bool(match) or is_open("/".join(p))})
+                     "count": node_count(child), "open": bool(match) or is_open("/".join(p)),
+                     "anc": ["/".join(path[:i]) for i in range(1, len(path) + 1)]})
         if rows[-1]["open"]:
             rows.extend(sub)
     for s in node.get("sessions", []):
         if not match or match in s["name"].lower():
-            rows.append({"kind": "session", "level": level, "name": s["name"], "s": s})
+            rows.append({"kind": "session", "level": level, "name": s["name"], "s": s,
+                         "anc": ["/".join(path[:i]) for i in range(1, len(path) + 1)]})
     return rows
 
 
@@ -971,16 +1038,19 @@ def stats_feed(data, online):
         return {"online": False}
     out = {"online": online}
     out["cpu"] = data.get("cpu", 0.0)
-    out["cpuText"] = f"{out['cpu'] * 100:3.0f}%  ld {data.get('load', 0):.0f}/{data.get('ncpu', '?')}"
+    out["cpuText"] = f"{out['cpu'] * 100:.0f}%"
+    out["loadText"] = f"load {data.get('load', 0):.0f}/{data.get('ncpu', '?')}"
     mem = data.get("mem") or {}
     if mem.get("total"):
         out["mem"] = 1 - mem["avail"] / mem["total"]
-        out["memText"] = f"{out['mem'] * 100:3.0f}%  {(mem['total'] - mem['avail']) / 2**30:.0f}/{mem['total'] / 2**30:.0f}G"
+        out["memText"] = f"{out['mem'] * 100:.0f}%"
+        out["memDetail"] = f"{(mem['total'] - mem['avail']) / 2**30:.0f}/{mem['total'] / 2**30:.0f} GB"
     disks = data.get("disks") or []
     if disks and disks[0]["total"]:
         d = disks[0]
         out["disk"] = 1 - d["free"] / d["total"]
-        out["diskText"] = f"{out['disk'] * 100:3.0f}%  {d['free'] / 2**40:.1f}T free"
+        out["diskText"] = f"{out['disk'] * 100:.0f}%"
+        out["diskDetail"] = f"{d['free'] / 2**40:.1f} TB free"
     u = data.get("usage") or {}
     if u:
         tot = u["input"] + u["output"] + u["cache_write"] + u["cache_read"]
@@ -989,15 +1059,67 @@ def stats_feed(data, online):
         out["tokens"] = (f"{human(tot)} tok · in {human(u['input'])} · out {human(u['output'])} · "
                          f"cache-w {human(u['cache_write'])} · cache-r {human(u['cache_read'])} · "
                          f"{u.get('messages', 0)} msgs   {mix}")
+        out["tokShort"] = human(tot)
+        out["outShort"] = human(u["output"])
+        out["cacheShort"] = human(u["cache_read"] + u["cache_write"])
+        if models and tot:
+            out["topModel"] = f"{models[0][0].replace('claude-', '')} {models[0][1] / tot * 100:.0f}%"
     elif data.get("usage_pending"):
         out["tokens"] = "scanning…"
     cc = data.get("ccusage") or {}
     if cc.get("cost") is not None:
         out["cost"] = f"${cc['cost']:.2f}"
-        out["costNote"] = f"(ccusage {int((time.time() - cc.get('at', time.time())) / 60)}m ago)"
+        out["costNote"] = f"{int((time.time() - cc.get('at', time.time())) / 60)}m ago"
     elif cc.get("running"):
-        out["costNote"] = "($ … ccusage running)"
+        out["costNote"] = "ccusage running…"
     return out
+
+
+REGROUP = r"""
+import base64, json, os, subprocess, sys
+req = json.loads(base64.b64decode(sys.argv[1]))
+name, dest, conf = req["name"], req["to"], os.path.expanduser(req["conf"])
+repo = os.path.dirname(conf)
+def git(*a):
+    return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+was_clean = git("status", "--porcelain", "--", conf).stdout.strip() == ""
+lines = open(conf, encoding="utf-8").read().split("\n")
+placed = dest is None
+for i, ln in enumerate(lines):
+    if not ln.strip() or ln.lstrip().startswith("#") or ":" not in ln:
+        continue
+    folder, _, pats = ln.partition(":")
+    toks = [t for t in pats.split() if t != name]
+    if not placed and folder.strip() == dest:
+        toks.append(name)
+        placed = True
+    if toks != pats.split():
+        lines[i] = folder.rstrip() + ": " + " ".join(toks)
+if not placed:
+    end = len(lines)
+    while end and not lines[end - 1].strip():
+        end -= 1
+    lines.insert(end, dest + ": " + name)
+tmp = conf + ".cockpit-tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+os.replace(tmp, conf)
+# The headless filer skips its tick while this file has uncommitted edits, so
+# commit ours when the file was clean before (never sweep up someone else's).
+if was_clean and git("rev-parse", "--git-dir").returncode == 0:
+    git("commit", "-q", "-m", "tmux-groups: move %s to %s" % (name, dest or "(ungrouped)"), "--", conf)
+"""
+
+
+def regroup(host, name, dest):
+    """Move session `name` into folder `dest` (None = ungrouped) in the remote tmux-groups.conf."""
+    conf = os.path.join(os.path.dirname(TREE_SCRIPT), "tmux-groups.conf")
+    req = base64.b64encode(json.dumps({"name": name, "to": dest, "conf": conf}).encode()).decode()
+    try:
+        subprocess.run(ssh_cmd(host) + ["python3", "-", req], input=REGROUP, text=True,
+                       capture_output=True, timeout=30, env=ssh_env())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def tree_feed(tree_data, st, now):
@@ -1005,22 +1127,27 @@ def tree_feed(tree_data, st, now):
     n_slots = slot_count(st)
     slot_of = {name: i + 1 for i, name in enumerate(st["slots"][:n_slots]) if name}
     rows = []
-    for r in flatten(tree, lambda p: p in st["open"], "")[:400]:
+    # Every row with its ancestor folders: the sidebar folds locally, so a click
+    # on a folder redraws in the same frame instead of waiting for a round trip.
+    for r in flatten(tree, lambda p: True, "")[:600]:
         if r["kind"] == "folder":
             rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"], "name": r["name"],
-                         "path": r["path"], "count": r["count"], "open": r["open"],
+                         "path": r["path"], "count": r["count"], "anc": r["anc"],
                          "ungrouped": r["name"] == UNGROUPED})
         else:
             s = r["s"]
             idle = max(0, now - s["activity"])
             rows.append({"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
-                         "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
+                         "anc": r["anc"], "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
                          "slot": slot_of.get(r["name"], 0)})
     return rows
 
 
 def cmd_feeder(a):
     host, tab = a.host, a.tab
+    # A slot pane may have spawned us with SIGTERM ignored (inherited across
+    # exec); `cockpit down` and restarts rely on SIGTERM ending the feeder.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     rt = runtime_dir(host, tab)
     pidfile = rt / "feeder.pid"
     if pid_alive(pidfile):
@@ -1079,6 +1206,28 @@ def cmd_feeder(a):
             o.symmetric_difference_update({arg})
             st["open"] = sorted(o)
             save_state(host, tab, st)
+        elif verb == "setopen":
+            try:
+                paths = json.loads(arg)
+            except ValueError:
+                paths = None
+            if isinstance(paths, list):
+                st["open"] = sorted({p for p in paths if isinstance(p, str)})
+                save_state(host, tab, st)
+        elif verb == "view" and arg:
+            switch_view(host, tab, arg)
+        elif verb == "newview":
+            switch_view(host, tab, "", create=True)
+        elif verb == "delview" and arg:
+            delete_view(host, tab, arg)
+        elif verb == "move":
+            try:
+                req = json.loads(arg)
+            except ValueError:
+                req = None
+            if isinstance(req, dict) and isinstance(req.get("name"), str) and req["name"]:
+                dest = req.get("to") if isinstance(req.get("to"), str) and req.get("to") else None
+                threading.Thread(target=regroup, args=(host, req["name"], dest), daemon=True).start()
         elif verb in ("expand", "collapse"):
             st["open"] = ([r["path"] for r in flatten((tree_data or {}).get("tree") or {}, lambda p: True, "")
                            if r["kind"] == "folder"] if verb == "expand" else [])
@@ -1117,6 +1266,12 @@ def cmd_feeder(a):
             "sketch": LAYOUTS[st["layout"]][1], "active": st["active"],
             "slots": [{"i": i, "name": st["slots"][i], "active": i == st["active"]} for i in range(n_slots)],
             "rows": tree_feed(tree_data, st, now),
+            "open": st["open"],
+            "view": st["view"],
+            "views": [{"name": v["name"], "current": v["name"] == st["view"],
+                       "sketch": LAYOUTS[v["layout"]][1],
+                       "sessions": " ".join(x for x in v["slots"][:LAYOUTS[v["layout"]][0]] if x) or "empty"}
+                      for v in st["views"]],
             "stats": stats_feed(stats_data, stats.online(30)),
         }
         # Push on change, and every 20s regardless so a relaunched cmux refills quickly.
@@ -1132,7 +1287,10 @@ def cmd_feeder(a):
                 (rt / "tree.json").write_text(json.dumps(tree_data, ensure_ascii=False))
             except OSError:
                 pass
-        time.sleep(0.5)
+        try:
+            actions.put(actions.get(timeout=0.5))  # wake as soon as a tap arrives
+        except queue.Empty:
+            pass
 
 
 AUTOMATIONS = Path.home() / ".cmuxterm" / "automations.json"
@@ -1170,7 +1328,7 @@ def cmd_install(a):
     AUTOMATIONS.parent.mkdir(parents=True, exist_ok=True)
     AUTOMATIONS.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     r = cmux("automation", "reload")
-    install_native_ui(load_state(a.host, a.tab).get("bar_height", 52))
+    install_native_ui(load_state(a.host, a.tab).get("bar_height", 30))
     print(f"wrote {AUTOMATIONS} ({'reloaded' if r and r.returncode == 0 else 'reload failed: ' + ((r.stderr if r else '') or '').strip()})")
 
 

@@ -20,7 +20,11 @@ along the window bottom (`sidebars/cockpit-status.js`); the workspace holds only
 the slots. A small background `feeder` pushes data with `sidebar.feed.set` and
 receives sidebar taps as `sidebar.feed.action` events. Click a slot to target
 it, click a session to open it there, click a folder to fold, click the layout
-label (or right-click it) to switch layouts. `cockpit down` hides the bar;
+label (or right-click it) to switch layouts. Drag a session onto a folder to
+refile it (rewrites the remote `tmux-groups.conf`, committed when it was clean).
+**Views** are named session sets with their own layout; switching views detaches
+the old view's tmux clients and attaches the new one's (a session may sit in
+several views). `+` makes an empty view; right-click deletes one. `cockpit down` hides the bar;
 `cockpit up --classic` forces the pane version below (used automatically on
 builds without the feed API).
 
