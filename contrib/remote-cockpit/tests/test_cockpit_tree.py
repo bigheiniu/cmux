@@ -1,4 +1,6 @@
 """Free-layout model tests: python3 -m unittest discover -s contrib/remote-cockpit/tests"""
+import os
+import time
 import importlib.machinery
 import importlib.util
 import json
@@ -52,9 +54,14 @@ class Base(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(st))
 
-    def surfaces(self, st):
+    def surfaces(self, st, age=30):
+        """Surface files as panes report them; `age` seconds old, so settled."""
+        then = time.time() - age
+        for p in [self.rt / "workspace"] if (self.rt / "workspace").exists() else []:
+            os.utime(p, (then, then))
         for l in self.ck.leaves(st["tree"]):
             (self.rt / f"{l}.surface").write_text(f"S-{l}")
+            os.utime(self.rt / f"{l}.surface", (then, then))
 
 
 class Migration(Base):
@@ -178,6 +185,20 @@ class Reconcile(Base):
         self.assertEqual(st["tree"], self.ck.tsplit("horizontal", {"leaf": l1}, {"leaf": l3}, 0.3))
         self.assertEqual(self.ck.slot_names(st), ["a", "c"])
         self.assertEqual(st["active"], l3)
+
+    def test_a_pane_split_a_moment_ago_survives_a_stale_tree(self):
+        # The split's pane.focused event can trigger a reconcile before
+        # system.tree lists the new surface; the new leaf must not be dropped.
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        (self.rt / f"{l2}.surface").write_text(f"S-{l2}")  # just split
+        layout = {"pane": {"id": "P1"}}
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}"], "selected_surface_id": f"S-{l1}", "focused": True}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.ck.reconcile("h", "t")
+        self.assertEqual(self.ck.leaves(self.ck.load_state("h", "t")["tree"]), [l1, l2])
         self.assertFalse(self.ck.reconcile("h", "t"), "a second pass changes nothing")
 
     def test_panes_that_have_not_reported_yet_are_kept(self):

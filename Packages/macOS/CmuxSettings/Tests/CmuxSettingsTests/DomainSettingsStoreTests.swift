@@ -479,6 +479,16 @@ struct CloseTabConfirmationPolicyTests {
         )
     }
 
+    @Test func turningOffTheTabWarningAlsoSkipsTheRunningProcessPrompt() {
+        let off = FixedWarnings(
+            warnsBeforeClosingTab: false,
+            warnsBeforeClosingTabXButton: false,
+            warnsBeforeClosingAgentSession: true
+        )
+        #expect(off.warningKindsIncludingSafety(requiresConfirmation: true, source: .tabCloseButton).isEmpty)
+        #expect(!off.shouldConfirmCloseIncludingSafety(requiresConfirmation: true, source: .shortcut))
+    }
+
     @Test func agentDontAskAgainDoesNotDisableOrdinaryTabWarning() {
         let defaults = makeScratchDefaults()
         let store = CloseTabWarningStore(defaults: defaults)

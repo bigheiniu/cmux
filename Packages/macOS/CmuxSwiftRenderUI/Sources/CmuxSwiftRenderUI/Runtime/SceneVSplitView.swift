@@ -62,6 +62,9 @@ struct SceneVSplitView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollIndicators(.automatic)
+        // A section whose rows fit must not rubber-band: scrolling it would
+        // only bounce back, which reads as the list twitching.
+        .scrollBounceBehavior(.basedOnSize)
         .clipped()
     }
 

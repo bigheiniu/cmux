@@ -748,8 +748,14 @@ def reconcile(host, tab):
         except OSError:
             return False
 
+    def settled(l):  # a pane split a moment ago may not be in system.tree yet
+        try:
+            return time.time() - (rt / f"{l}.surface").stat().st_mtime > 6
+        except OSError:
+            return False
+
     gone = [l for l in known if leaf_surface(rt, l) and leaf_surface(rt, l) not in live_surfaces
-            and reported_here(l)]
+            and reported_here(l) and settled(l)]
     pending = [l for l in known if l not in gone and l not in leaves(live)]
     before = json.dumps(st["tree"], sort_keys=True)
     if pending or not live:

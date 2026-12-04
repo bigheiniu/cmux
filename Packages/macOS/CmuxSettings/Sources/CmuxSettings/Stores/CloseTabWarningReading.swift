@@ -74,7 +74,7 @@ extension CloseTabWarningReading {
         source: CloseTabCloseSource,
         isAgentSession: Bool = false
     ) -> Bool {
-        (!isAgentSession && requiresConfirmation) || shouldConfirmClose(
+        (!isAgentSession && requiresConfirmation && warnsBeforeClosingTab) || shouldConfirmClose(
             requiresConfirmation: requiresConfirmation,
             source: source,
             isAgentSession: isAgentSession
@@ -91,7 +91,10 @@ extension CloseTabWarningReading {
             source: source,
             isAgentSession: isAgentSession
         )
-        if requiresConfirmation && !isAgentSession { kinds.insert(.safety) }
+        // Turning off "warn before closing a tab" (its "Don't ask again") also
+        // turns off the running-process safety prompt; otherwise panes that
+        // always run a process (ssh, tmux) ask on every close with no way out.
+        if requiresConfirmation && !isAgentSession && warnsBeforeClosingTab { kinds.insert(.safety) }
         return kinds
     }
 }
