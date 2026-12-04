@@ -257,7 +257,7 @@ Rules of the runtime:
   `.dragPayload({ session: "main" })` arrives as `{"session":"main"}`); a
   function makes it a live binding, and `null`/`""` turns it off. It is also
   accepted in a props object (`HStack({ dragPayload: ... }, [...])`). The
-  payload is capped at 16 KB (UTF-8).
+  payload is capped at 4 KB (UTF-8).
   - Outside a `Reorderable`, dragging the view more than a few points starts
     the drag; a plain click still runs `onTap`.
   - On a `Reorderable` row, dragging up or down still reorders. Only moving

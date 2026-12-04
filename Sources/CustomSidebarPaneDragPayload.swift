@@ -58,7 +58,8 @@ final class CustomSidebarPaneDragRegistry {
 struct CustomSidebarPaneDragPayload {
     static let kind = "customSidebarPayload"
     /// Upper bound on the author's payload; larger drags are refused at start.
-    static let maxPayloadBytes = 16 * 1024
+    /// Stays under the event bus's 8 KB per-string limit once escaped.
+    static let maxPayloadBytes = 4 * 1024
 
     let entry: CustomSidebarPaneDragEntry
     let dragID: UUID

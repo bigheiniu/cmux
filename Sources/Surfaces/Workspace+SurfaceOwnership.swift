@@ -161,8 +161,12 @@ extension Workspace {
             if panelIdFromSurfaceId(TabID(uuid: transfer.tabId)) != nil { return nil }
             guard let app = AppDelegate.shared else { return surfaceOwnershipPolicy.rejection(for: nil) }
             return app.ownershipRejection(forBonsplitTab: transfer.tabId, policy: surfaceOwnershipPolicy)
-        case .vaultSession, .filePreview, .rightSidebarTool, .chiefConversation, .customSidebarPayload:
+        case .vaultSession, .filePreview, .rightSidebarTool, .chiefConversation:
             return surfaceOwnershipPolicy.rejection(for: .local)
+        case .customSidebarPayload:
+            // The drop only publishes an event; the sidebar's owner builds any
+            // surface, so no machine boundary is crossed here.
+            return nil
         case .workspaceMerge:
             // `canMergeWorkspace` checks every tab's machine; a refused merge stays quiet.
             return nil
