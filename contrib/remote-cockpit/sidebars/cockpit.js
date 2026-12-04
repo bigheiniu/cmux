@@ -8,12 +8,29 @@
 const feed = () => (data.feeds() ?? {}).cockpit;
 const send = (value) => cmux("sidebar.feed.emit", { key: "cockpit", value: value });
 
+// Shown until the first feed arrives: one tap starts the cockpit through the
+// "cockpit-start" automation rule (cmux-cockpit install-automation).
+function startButton() {
+  return HStack({ spacing: 6 }, [
+    Image("play.circle.fill").color("accent"),
+    Text(() => (feed() ? "" : "Start cockpit (cockpit up)")).font("caption").lineLimit(1),
+    Spacer(),
+  ])
+    .opacity(() => (feed() ? 0 : 1))
+    .frame(() => ({ height: feed() ? 0 : 24 }))
+    .paddingHorizontal(8)
+    .hoverBackground("#8882")
+    .cornerRadius(5)
+    .cursor("pointer")
+    .onTap(() => send("start"));
+}
+
 function header() {
   return HStack({ spacing: 6 }, [
     Text(() => feed()?.host ?? "cockpit").font("headline").lineLimit(1),
     Text(() => {
       const f = feed();
-      if (!f) return "waiting for cmux-cockpit…";
+      if (!f) return "";
       return f.online ? `● ${f.n}` : "✕ offline";
     })
       .font("caption")
@@ -127,6 +144,7 @@ function workspaces() {
 sidebar(() =>
   VStack({ spacing: 4 }, [
     header(),
+    startButton(),
     slots(),
     Divider(),
     LazyVStack({ spacing: 0 }, [ForEach({ items: () => feed()?.rows ?? [], key: (r) => r.id }, treeRow)]),

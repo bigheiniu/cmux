@@ -346,6 +346,8 @@ def cmd_up(a):
         install_native_ui(st.get("bar_height", 52))
         ensure_feeder(host, tab)
     if stored in ours and not a.rebuild and not a.layout and panes_alive(rt):
+        if getattr(a, "if_needed", False):
+            return
         cmux("select-workspace", "--workspace", stored)
         print(f"cockpit {host}/{tab} already running; focused it")
         return
@@ -406,7 +408,7 @@ def cmd_put(a):
 
 
 def cmd_layout(a):
-    a.rebuild, a.quiet, a.classic, a.native = True, False, False, False
+    a.rebuild, a.quiet, a.classic, a.native, a.if_needed = True, False, False, False, False
     cmd_up(a)
 
 
@@ -1133,6 +1135,45 @@ def cmd_feeder(a):
         time.sleep(0.5)
 
 
+AUTOMATIONS = Path.home() / ".cmuxterm" / "automations.json"
+
+
+def cmd_install(a):
+    """Install the sidebars and the cmux automation rules that start the cockpit.
+
+    - cockpit-autostart: when a cmux window opens, run `up --if-needed`, so a
+      relaunch of cmux rebuilds the saved layout without typing anything.
+    - cockpit-start: the sidebar's "Start cockpit" button.
+    Existing rules with other ids are kept; ours are replaced.
+    """
+    py = "/opt/homebrew/bin/python3" if os.access("/opt/homebrew/bin/python3", os.X_OK) else sys.executable
+    log = CACHE_ROOT / "autostart.log"
+    CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+    up = " ".join(shlex.quote(x) for x in (py, SELF, "up", "--if-needed", "--quiet", "--host", a.host, "--tab", a.tab))
+    run = {"action": "run", "command": f"{up} >> {shlex.quote(str(log))} 2>&1", "timeout_seconds": 180}
+    rules = [
+        {"id": "cockpit-autostart", "when": {"event": "window.created"},
+         "rate_limit": {"interval_seconds": 60, "maximum": 1}, "then": [run]},
+        {"id": "cockpit-start", "when": {"event": "sidebar.feed.action"},
+         "where": {"key": FEED_KEY, "value": "start"},
+         "rate_limit": {"interval_seconds": 10, "maximum": 1}, "then": [run]},
+    ]
+    try:
+        cfg = json.loads(AUTOMATIONS.read_text())
+    except (OSError, ValueError):
+        cfg = {"version": 1, "rules": []}
+    if AUTOMATIONS.exists():
+        backup = AUTOMATIONS.with_name(f"automations.json.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+        backup.write_bytes(AUTOMATIONS.read_bytes())
+    ours = {r["id"] for r in rules}
+    cfg["rules"] = [r for r in cfg.get("rules", []) if r.get("id") not in ours] + rules
+    AUTOMATIONS.parent.mkdir(parents=True, exist_ok=True)
+    AUTOMATIONS.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    r = cmux("automation", "reload")
+    install_native_ui(load_state(a.host, a.tab).get("bar_height", 52))
+    print(f"wrote {AUTOMATIONS} ({'reloaded' if r and r.returncode == 0 else 'reload failed: ' + ((r.stderr if r else '') or '').strip()})")
+
+
 def cmd_down(a):
     """Hide the native status bar, drop the feed, stop the feeder. Leaves the workspace."""
     rt = runtime_dir(a.host, a.tab)
@@ -1426,9 +1467,12 @@ def main():
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--classic", action="store_true", help="tree and status as panes, not cmux sidebar/status bar")
     p.add_argument("--native", action="store_true", help="undo --classic")
+    p.add_argument("--if-needed", action="store_true", help="do nothing if the cockpit is already running")
     p.set_defaults(fn=cmd_up)
     p = sub.add_parser("down", parents=[common], help="hide the native status bar and stop the feeder")
     p.set_defaults(fn=cmd_down)
+    p = sub.add_parser("install", parents=[common], help="install sidebars + cmux automations (autostart)")
+    p.set_defaults(fn=cmd_install)
     p = sub.add_parser("feeder", parents=[common])
     p.set_defaults(fn=cmd_feeder)
     p = sub.add_parser("layout", parents=[common], help="switch layout preset and rebuild")
