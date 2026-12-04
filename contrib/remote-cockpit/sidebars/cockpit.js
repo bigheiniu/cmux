@@ -197,6 +197,7 @@ function slots() {
       .contextMenu([
         Button("Split right", () => send(`split:${s().leaf}:right`)),
         Button("Split down", () => send(`split:${s().leaf}:down`)),
+        Button("Zoom / unzoom", () => send(`zoom:${s().leaf}`)),
         Button("Empty this pane", () => send(`clear:${s().leaf}`)),
         Button("Close pane", () => send(`close:${s().leaf}`)).destructive(),
       ])

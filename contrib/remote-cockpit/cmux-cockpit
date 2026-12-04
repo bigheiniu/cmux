@@ -1707,6 +1707,11 @@ def cmd_feeder(a):
             focus_leaf(host, tab, arg)
         elif verb == "clear" and arg in order:
             assign(host, tab, arg, "")
+        elif verb == "zoom" and arg in order:  # toggle full-window for this pane
+            surface = leaf_surface(rt, arg)
+            if surface and len(order) > 1:
+                cmux_rpc("pane.zoom", {"surface_id": surface, "state": "toggle"})
+                focus_leaf(host, tab, arg)
         elif verb == "close" and arg in order:
             surface = leaf_surface(rt, arg)
             if surface and len(order) > 1:

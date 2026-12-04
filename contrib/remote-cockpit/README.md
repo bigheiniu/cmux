@@ -24,7 +24,7 @@ receives sidebar taps as `sidebar.feed.action` events. Click a session to show i
 it is focused if already open, else it fills an empty pane, else the largest pane
 is split along its long side (up to 4 panes), else it replaces the pane you looked
 at least recently. Right-click a session to split right/down with it or open it in
-pane N; right-click a pane to split, empty or close it. Panes you close, move or
+pane N; right-click a pane to split, zoom, empty or close it. Drag a session onto a pane: the middle replaces it, an edge splits it. Panes you close, move or
 resize in cmux are picked up within ~2s, click a folder to fold, click the layout
 label (or right-click it) to switch layouts. Drag a session onto a folder to
 refile it (rewrites the remote `tmux-groups.conf`, committed when it was clean).
