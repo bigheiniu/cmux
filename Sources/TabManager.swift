@@ -7619,6 +7619,8 @@ enum CloseDontAskAgainCheckbox {
             localized: "dialog.close.dontAskAgain",
             defaultValue: "Don’t ask again"
         )
+        // Ticked by default: closing should not keep asking unless the user opts in.
+        alert.suppressionButton?.state = .on
     }
 
     static func apply(from alert: NSAlert, offering kinds: CloseWarningKinds, defaults: UserDefaults) {
