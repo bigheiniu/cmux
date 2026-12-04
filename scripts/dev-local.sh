@@ -83,7 +83,11 @@ build() {
   [[ -n "$INSTALL_APP" ]] && launch=()
   local config_args=()
   [[ "$CONFIG" == Release ]] && config_args=(--release) && launch=()  # --release can't --launch
-  if ./scripts/reload.sh --tag "$TAG" ${config_args[@]+"${config_args[@]}"} ${launch[@]+"${launch[@]}"} >"$log" 2>&1; then
+  # Background QoS (efficiency cores, throttled I/O) so a build never makes the Mac
+  # sluggish; CMUX_DEV_FOREGROUND_BUILD=1 builds at full speed instead.
+  local qos=(taskpolicy -b)
+  [[ "${CMUX_DEV_FOREGROUND_BUILD:-}" == 1 ]] && qos=()
+  if ${qos[@]+"${qos[@]}"} ./scripts/reload.sh --tag "$TAG" ${config_args[@]+"${config_args[@]}"} ${launch[@]+"${launch[@]}"} >"$log" 2>&1; then
     if [[ -n "$INSTALL_APP" ]] && install_app; then
       echo "==> [$(date +%H:%M:%S)] installed $INSTALL_APP and relaunched"
     else
