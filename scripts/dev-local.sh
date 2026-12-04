@@ -12,6 +12,7 @@
 #   CMUX_DEV_INSTALL_APP     also install the build here (default: /Applications/bmux.app;
 #                            only replaces an app with this tag's bundle id; empty = off)
 #   CMUX_DEV_APP_NAME        name shown in the Dock, menu bar and Spotlight (default: bmux)
+#   CMUX_DEV_CONFIG          Release (default: optimized, light on CPU) or Debug (faster to build)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,7 +37,8 @@ INSTALL_APP="${CMUX_DEV_INSTALL_APP-/Applications/bmux.app}"
 APP_DISPLAY_NAME="${CMUX_DEV_APP_NAME:-bmux}"
 # Earlier installs of this tag lived here; moved to the Trash once bmux.app is in place.
 LEGACY_INSTALL_APPS=(/Applications/cmux.app)
-BUILT_APP="$HOME/Library/Developer/Xcode/DerivedData/cmux-$TAG/Build/Products/Debug/cmux DEV $TAG.app"
+CONFIG="${CMUX_DEV_CONFIG:-Release}"
+BUILT_APP="$HOME/Library/Developer/Xcode/DerivedData/cmux-$TAG/Build/Products/$CONFIG/cmux DEV $TAG.app"
 TAG_BUNDLE_ID="com.cmuxterm.app.debug.$TAG"
 
 install_app() {
@@ -79,7 +81,9 @@ build() {
   touch "$STAMP"
   local launch=(--launch)
   [[ -n "$INSTALL_APP" ]] && launch=()
-  if ./scripts/reload.sh --tag "$TAG" ${launch[@]+"${launch[@]}"} >"$log" 2>&1; then
+  local config_args=()
+  [[ "$CONFIG" == Release ]] && config_args=(--release) && launch=()  # --release can't --launch
+  if ./scripts/reload.sh --tag "$TAG" ${config_args[@]+"${config_args[@]}"} ${launch[@]+"${launch[@]}"} >"$log" 2>&1; then
     if [[ -n "$INSTALL_APP" ]] && install_app; then
       echo "==> [$(date +%H:%M:%S)] installed $INSTALL_APP and relaunched"
     else

@@ -1558,7 +1558,8 @@ def cmd_feeder(a):
         while True:
             try:
                 p = subprocess.Popen([cmux_bin(), "events", "--name", "sidebar.feed.action",
-                                      "--name", "sidebar.pane_drop", "--reconnect",
+                                      "--name", "sidebar.pane_drop", "--name", "pane.closed",
+                                      "--name", "surface.closed", "--name", "pane.focused", "--reconnect",
                                       "--no-ack", "--no-heartbeat"], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 for line in p.stdout:
@@ -1567,7 +1568,9 @@ def cmd_feeder(a):
                     except ValueError:
                         continue
                     payload = ev.get("payload") or {}
-                    if ev.get("name") == "sidebar.pane_drop" and payload.get("sidebar") == FEED_KEY:
+                    if ev.get("name") in ("pane.closed", "surface.closed", "pane.focused"):
+                        actions.put("reconcile")  # layout changed in cmux: adopt it now
+                    elif ev.get("name") == "sidebar.pane_drop" and payload.get("sidebar") == FEED_KEY:
                         try:
                             drag = json.loads(payload.get("payload") or "{}")
                         except ValueError:
@@ -1615,7 +1618,9 @@ def cmd_feeder(a):
         verb, _, arg = action.partition(":")
         st = load_state(host, tab)
         order = leaves(st["tree"])
-        if verb == "put" and arg:
+        if verb == "reconcile":
+            reconcile(host, tab)
+        elif verb == "put" and arg:
             auto_place(host, tab, arg)
         elif verb == "putin":  # putin:<leaf or #N>:<name>
             leaf, _, name = arg.partition(":")
@@ -1708,7 +1713,7 @@ def cmd_feeder(a):
                 handle(actions.get_nowait())
             except queue.Empty:
                 break
-        if time.time() - last_reconcile > 2:
+        if time.time() - last_reconcile > 15:  # closes/focus arrive as events; this catches divider drags
             last_reconcile = time.time()
             try:
                 reconcile(host, tab)
