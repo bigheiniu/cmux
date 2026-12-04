@@ -48,10 +48,51 @@ const allRows = computed(() => {
   }
   return rows;
 });
+// Fuzzy find: typed letters must appear in order in the session name.
+const [query, setQuery] = signal("");
+const fuzzy = (q, name) => {
+  let i = 0;
+  const n = name.toLowerCase();
+  for (const ch of q.toLowerCase()) {
+    i = n.indexOf(ch, i);
+    if (i < 0) return false;
+    i += 1;
+  }
+  return true;
+};
+const matches = computed(() => {
+  const q = query().trim();
+  if (!q) return null;
+  const seen = new Set();
+  return allRows().filter((r) => {
+    if (r.kind !== "session" || seen.has(r.name) || !fuzzy(q, r.name)) return false;
+    seen.add(r.name);
+    return true;
+  }).map((r) => ({ ...r, level: 0, anc: [] }));
+});
 const visibleRows = computed(() => {
+  const found = matches();
+  if (found) return found;
   const open = openSet();
   return allRows().filter((r) => (r.anc ?? []).every((a) => a === PINNED || open.has(a)));
 });
+
+function search() {
+  return HStack({ spacing: 4 }, [
+    Image("magnifyingglass").font(10).secondary(),
+    TextField(() => query(), {
+      placeholder: "Find session (Return opens the first)",
+      autofocus: false,
+      onEdit: (v) => setQuery(typeof v === "string" ? v : v?.text ?? ""),
+      onSubmit: (v) => {
+        const first = (matches() ?? [])[0];
+        if (first) send(`put:${first.name}`);
+        setQuery("");
+      },
+      onCancel: () => setQuery(""),
+    }).font(12),
+  ]).paddingHorizontal(8).paddingVertical(2);
+}
 function onTreeMove(id, index) {
   const rows = visibleRows();
   const dragged = rows.find((r) => r.id === id);
@@ -104,7 +145,10 @@ function header() {
     Text(() => {
       const f = feed();
       if (!f) return "";
-      return f.online ? `● ${f.n}` : "✕ offline";
+      if (!f.online) return "✕ offline";
+      const lat = f.latency == null ? "" : ` · ${f.latency}ms`;
+      const rc = f.reconnects ? ` · ↻${f.reconnects}` : "";
+      return `● ${f.n}${lat}${rc}`;
     })
       .font("caption")
       .color(() => (feed()?.online ? "green" : "orange")),
@@ -174,6 +218,7 @@ function treeRowBody(r) {
     Text(() => {
       const row = r();
       const indent = "  ".repeat(row.level);
+      if (row.kind === "more") return `${indent}  ${openSet().has(row.path) ? "▾" : "▸"} ${row.name}`;
       if (row.kind === "folder") {
         if (row.pinned) return `${indent}\u2605 ${row.name}`;
         return `${indent}${openSet().has(row.path) ? "▾" : "▸"} ${row.name}/`;
@@ -184,8 +229,10 @@ function treeRowBody(r) {
       .monospaced()
       .lineLimit(1)
       .weight(() => (r().kind === "folder" ? "semibold" : "regular"))
+      .italic(() => r().kind === "more")
       .color(() => {
         const row = r();
+        if (row.kind === "more") return "secondary";
         if (row.kind === "folder") return row.pinned ? "orange" : row.ungrouped ? "orange" : "blue";
         if (row.slot) return "primary";
         return row.idle ? "secondary" : "primary";
@@ -193,6 +240,7 @@ function treeRowBody(r) {
     Spacer(),
     Text(() => {
       const row = r();
+      if (row.kind === "more") return "";
       if (row.kind === "folder") return row.waiting ? `\u25C6${row.waiting}` : row.working ? `\u25D0${row.working}` : "";
       return AGENT_GLYPH[row.agent] ?? "";
     })
@@ -207,6 +255,7 @@ function treeRowBody(r) {
     Text(() => {
       const row = r();
       if (row.kind === "folder") return `${row.count}`;
+      if (row.kind === "more") return "";
       return `${row.slot ? "[" + row.slot + "]" : ""}${row.attached ? "●" : " "}${row.age}`;
     })
       .font(11)
@@ -221,10 +270,12 @@ function treeRowBody(r) {
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
-    .fixed(() => r().kind === "folder")
+    .fixed(() => r().kind !== "session")
+    .help(() => r().preview || "")
     .onTap(() => {
       const row = r();
-      if (row.kind === "folder") {
+      if (row.kind === "more") toggleFolder(row.path);
+      else if (row.kind === "folder") {
         if (!row.pinned) toggleFolder(row.path);
       } else send(`put:${row.name}`);
     })
@@ -288,7 +339,7 @@ sidebar(() =>
     ? VStack({ spacing: 4, fill: true }, [
         header(),
         startButton(),
-        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), tree()]),
+        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), VStack({ spacing: 2 }, [search(), tree()])]),
       ])
-    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), tree()])
+    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), search(), tree()])
 );

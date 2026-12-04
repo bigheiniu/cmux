@@ -292,6 +292,18 @@ def ensure_master(host, timeout=40):
         return False
 
 
+def warm_master(host):
+    """Single-flight master warm-up before a reconnect: after a drop every pane
+    retries on the same backoff, and racing `ControlMaster=auto` leaves some
+    panes on their own unmultiplexed connection (and auth prompt). One pane
+    takes the lock and builds the master; the rest wait and reuse it."""
+    import fcntl
+    CM_DIR.mkdir(parents=True, exist_ok=True)
+    with open(CM_DIR / f"{host}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return ensure_master(host)
+
+
 def remote_python(mode, *args):
     boot = "import base64;exec(base64.b64decode('%s').decode())" % base64.b64encode(REMOTE.encode()).decode()
     return "python3 -u -c %s %s" % (shlex.quote(boot), " ".join(shlex.quote(a) for a in (mode, *args)))
@@ -302,6 +314,7 @@ class Stream:
 
     def __init__(self, host, mode, *args):
         self.host, self.mode, self.args = host, mode, args
+        self.reconnects = 0
         self.q = queue.Queue()
         self.last_ok = 0.0
         self.error = ""
@@ -335,6 +348,7 @@ class Stream:
                 self.error = str(e)
             if time.time() - started > 30:
                 backoff = 1
+            self.reconnects += 1
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
@@ -917,6 +931,8 @@ def cmd_slot(a):
         force_create = False
         sys.stdout.write(RESET_TERM + f"\033[2mattaching {host}:{name} ...\033[0m\r\n")
         sys.stdout.flush()
+        if backoff > 2:  # reconnecting after a drop
+            warm_master(host)
         started = time.time()
         proc = subprocess.Popen(ssh_cmd(host, tty_=True) + [remote], env=ssh_env())
         pidfile.write_text(str(proc.pid))
@@ -1531,20 +1547,53 @@ def tree_feed(tree_data, st, now):
                          "agent": agents[n]})
     # Every row with its ancestor folders: the sidebar folds locally, so a click
     # on a folder redraws in the same frame instead of waiting for a round trip.
-    for r in flatten(tree, lambda p: True, "")[:600]:
+    previews = (tree_data or {}).get("previews") or {}
+    flat = flatten(tree, lambda p: True, "")[:800]
+    i = 0
+    while i < len(flat):
+        r = flat[i]
         if r["kind"] == "folder":
             rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"], "name": r["name"],
                          "path": r["path"], "count": r["count"], "anc": r["anc"],
                          "ungrouped": r["name"] == UNGROUPED,
                          "waiting": sum(agents.get(n) == "waiting" for n in session_names(r["path"], tree)),
                          "working": sum(agents.get(n) == "working" for n in session_names(r["path"], tree))})
-        else:
-            s = r["s"]
-            idle = max(0, now - s["activity"])
-            rows.append({"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
-                         "anc": r["anc"], "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
-                         "slot": slot_of.get(r["name"], 0), "agent": agents.get(r["name"], "")})
+            i += 1
+            continue
+        # A folder's sessions are one contiguous run: newest first, and the ones
+        # idle for over 2 days (like `tls`) fold behind a "More" row, unless open in
+        # a pane or wanting attention.
+        j = i
+        while j < len(flat) and flat[j]["kind"] == "session" and flat[j]["anc"] == r["anc"]:
+            j += 1
+        run = sorted(flat[i:j], key=lambda x: -x["s"]["activity"])
+        fresh, stale = [], []
+        for x in run:
+            keep = slot_of.get(x["name"]) or agents.get(x["name"]) in ("waiting", "working", "done")
+            (fresh if keep or now - x["s"]["activity"] <= STALE_SECONDS else stale).append(x)
+        folder = r["anc"][-1] if r["anc"] else ""
+        for x in fresh:
+            rows.append(session_row(x, x["anc"], now, slot_of, agents, previews))
+        if stale:
+            more = "m:" + folder
+            rows.append({"id": "f:" + more, "kind": "more", "level": r["level"], "name": f"More ({len(stale)} idle > 2d)",
+                         "path": more, "count": len(stale), "anc": r["anc"]})
+            for x in stale:
+                rows.append(session_row(x, x["anc"] + [more], now, slot_of, agents, previews))
+        i = j
     return rows
+
+
+STALE_SECONDS = 2 * 86400
+
+
+def session_row(r, anc, now, slot_of, agents, previews):
+    s = r["s"]
+    idle = max(0, now - s["activity"])
+    return {"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
+            "anc": anc, "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
+            "slot": slot_of.get(r["name"], 0), "agent": agents.get(r["name"], ""),
+            "preview": previews.get(r["name"], "")}
 
 
 def cmd_feeder(a):
@@ -1593,6 +1642,21 @@ def cmd_feeder(a):
             time.sleep(3)
 
     threading.Thread(target=listen, daemon=True).start()
+    link = {"ms": None, "at": 0.0}
+
+    def ping():  # round trip over the shared ControlMaster, every 30s
+        while True:
+            t = time.time()
+            try:
+                ok = subprocess.run(ssh_cmd(host) + ["true"], capture_output=True, timeout=10,
+                                    env=ssh_env()).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+            link["ms"] = round((time.time() - t) * 1000) if ok else None
+            link["at"] = time.time()
+            time.sleep(30)
+
+    threading.Thread(target=ping, daemon=True).start()
     try:
         tree_data = json.loads((rt / "tree.json").read_text())
     except (OSError, ValueError):
@@ -1732,6 +1796,7 @@ def cmd_feeder(a):
             "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
             "error": "" if tree.online() else tree.error,
             "sketch": sketch(st["tree"]), "active": st["active"],
+            "latency": link["ms"], "reconnects": max(0, tree.reconnects + stats.reconnects),
             "slots": [{"i": i, "leaf": l, "name": st["sessions"].get(l, ""), "active": l == st["active"]}
                       for i, l in enumerate(leaves(st["tree"]))],
             "rows": tree_feed(tree_data, st, now),
@@ -1896,8 +1961,47 @@ class Agents:
         self.prev = dict(state)
         return {k: ("done" if k in self.unread else v) for k, v in state.items()}
 
+PREVIEW_FMT = "#{session_name}\t#{pane_id}\t#{window_active}#{pane_active}"
+RULE = re.compile(r"^[\s\u2500-\u257f\u2580-\u259f>\u276f\u00b7*]*$")
+
+class Previews:
+    """Last few meaningful lines of each session's active pane, for hover tooltips.
+    Refreshed every 4th tree tick (~12s); one capture-pane per session."""
+    def __init__(self):
+        self.tick, self.data = 0, {}
+
+    def poll(self):
+        self.tick += 1
+        if self.tick % 4 != 1:
+            return self.data
+        r = subprocess.run(["tmux", "-u", "list-panes", "-a", "-F", PREVIEW_FMT], capture_output=True, env=UTF8_ENV)
+        if r.returncode != 0:
+            return self.data
+        out = {}
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) != 3 or p[2] != "11" or p[0] in out:
+                continue
+            c = subprocess.run(["tmux", "-u", "capture-pane", "-p", "-t", p[1], "-S", "-40"],
+                               capture_output=True, env=UTF8_ENV)
+            if c.returncode != 0:
+                continue
+            lines = [l.rstrip() for l in c.stdout.decode("utf-8", "replace").splitlines()]
+            # Claude Code draws its prompt box between two horizontal rules with a
+            # status footer below; show what is above the box, not the chrome.
+            rules = [i for i, l in enumerate(lines)
+                     if len(l.strip()) > 20 and sum(ch == "\u2500" for ch in l) > 0.6 * len(l.strip())]
+            if len(rules) >= 2:
+                lines = lines[:rules[-2]]
+            lines = [l[:110] for l in lines if l.strip() and not RULE.match(l)
+                     and not l.lstrip().startswith(("new task?", "\u23f5\u23f5"))]
+            out[p[0]] = "\n".join(lines[-6:])
+        self.data = out
+        return out
+
 def tree_loop(script):
     agents = Agents()
+    previews = Previews()
     script = os.path.expanduser(script)
     mod = None
     if os.path.exists(script):
@@ -1928,7 +2032,11 @@ def tree_loop(script):
             ag = agents.poll()
         except Exception:
             ag = {}
-        emit({"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag})
+        try:
+            pv = previews.poll()
+        except Exception:
+            pv = {}
+        emit({"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag, "previews": pv})
         time.sleep(3)
 
 TS = re.compile(rb'"timestamp":"([^"]+)"')
