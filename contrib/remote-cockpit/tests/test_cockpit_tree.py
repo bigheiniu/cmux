@@ -507,3 +507,33 @@ class DefaultTerminal(Base):
         self.assertEqual(calls[0][1]["workspace_id"], "WS")
         self.ck.cmux_rpc_json = lambda m, p, timeout=5: None
         self.assertFalse(self.ck.set_default_terminal("WS", "dev02"))
+
+
+class AskFind(Base):
+    def test_clean_query_strips_control_chars_and_caps(self):
+        self.assertEqual(self.ck.clean_query("  swe\n\x1b[2J  data\t"), "swe [2J data")
+        self.assertEqual(self.ck.clean_query("a\ud800b"), "ab")
+        self.assertEqual(len(self.ck.clean_query("x" * 500)), 200)
+        self.assertEqual(self.ck.clean_query(None), "")
+
+    def test_parse_find_result_keeps_rank_and_known_sessions(self):
+        known = {"swe-c", "swe-basic", "synthetic-data"}
+        res = {"id": "r1", "matches": [
+            {"session": "synthetic-data", "why": "data gen"},
+            {"session": "ghost", "why": "not a session"},
+            {"session": "swe-c", "why": "x" * 300},
+            {"session": "synthetic-data", "why": "dup"},
+            "junk",
+        ]}
+        got = self.ck.parse_find_result(res, "r1", known)
+        self.assertEqual([m["session"] for m in got], ["synthetic-data", "swe-c"])
+        self.assertEqual(got[0]["why"], "data gen")
+        self.assertLessEqual(len(got[1]["why"]), 80)
+
+    def test_parse_find_result_ignores_other_requests(self):
+        self.assertIsNone(self.ck.parse_find_result({"id": "old", "matches": []}, "r1", set()))
+        self.assertIsNone(self.ck.parse_find_result(None, "r1", set()))
+        self.assertIsNone(self.ck.parse_find_result({"id": "r1", "matches": "nope"}, "r1", set()))
+        self.assertEqual(self.ck.parse_find_result({"id": "r1", "matches": []}, "r1", set()), [])
+        many = {"id": "r1", "matches": [{"session": f"s{i}", "why": ""} for i in range(20)]}
+        self.assertEqual(len(self.ck.parse_find_result(many, "r1", {f"s{i}" for i in range(20)})), 8)
