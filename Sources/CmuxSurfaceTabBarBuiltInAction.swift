@@ -13,6 +13,7 @@ enum CmuxSurfaceTabBarBuiltInAction: String, Codable, Sendable, CaseIterable, Ha
     case newSimulator = "cmux.newSimulator"
     case splitRight = "cmux.splitRight"
     case splitDown = "cmux.splitDown"
+    case togglePaneZoom = "cmux.togglePaneZoom"
     case copyWorkingDirectory = "cmux.copyWorkingDirectory"
     case copyProjectRoot = "cmux.copyProjectRoot"
     case copyScreen = "cmux.copyScreen"
@@ -44,6 +45,8 @@ enum CmuxSurfaceTabBarBuiltInAction: String, Codable, Sendable, CaseIterable, Ha
             self = .splitRight
         case "cmux.splitDown", "splitDown":
             self = .splitDown
+        case "cmux.togglePaneZoom", "togglePaneZoom", "cmux.toggleZoom", "toggleZoom":
+            self = .togglePaneZoom
         case "cmux.copyWorkingDirectory", "copyWorkingDirectory":
             self = .copyWorkingDirectory
         case "cmux.copyProjectRoot", "copyProjectRoot":
@@ -86,6 +89,8 @@ enum CmuxSurfaceTabBarBuiltInAction: String, Codable, Sendable, CaseIterable, Ha
             return (String(localized: "command.terminalSplitRight.title", defaultValue: "Split Right"), ["terminal", "split", "right"])
         case .splitDown:
             return (String(localized: "command.terminalSplitDown.title", defaultValue: "Split Down"), ["terminal", "split", "down"])
+        case .togglePaneZoom:
+            return (String(localized: "command.toggleSplitZoom.title", defaultValue: "Toggle Pane Zoom"), ["zoom", "maximize", "fullscreen", "pane", "tab"])
         case .copyWorkingDirectory:
             return (String(localized: "command.copyWorkingDirectory.title", defaultValue: "Copy Working Directory"), ["copy", "clipboard", "path", "directory", "cwd", "pwd"])
         case .copyProjectRoot:
@@ -119,6 +124,8 @@ enum CmuxSurfaceTabBarBuiltInAction: String, Codable, Sendable, CaseIterable, Ha
             return "square.split.2x1"
         case .splitDown:
             return "square.split.1x2"
+        case .togglePaneZoom:
+            return "arrow.up.left.and.arrow.down.right"
         case .copyWorkingDirectory:
             return "doc.on.doc"
         case .copyProjectRoot:
@@ -131,7 +138,7 @@ enum CmuxSurfaceTabBarBuiltInAction: String, Codable, Sendable, CaseIterable, Ha
     var bonsplitAction: BonsplitConfiguration.SplitActionButton.Action? {
         switch self {
         case .newWorkspace, .newAgentChat, .cloudVM, .newCloudWorkspace, .newCloudMachine, .mobileConnect, .newSimulator,
-             .copyWorkingDirectory, .copyProjectRoot, .copyScreen:
+             .copyWorkingDirectory, .copyProjectRoot, .copyScreen, .togglePaneZoom:
             return nil
         case .newTerminal:
             return .newTerminal
@@ -160,6 +167,7 @@ extension CmuxSurfaceTabBarBuiltInAction {
         case .newBrowser: return .openBrowser
         case .splitRight: return .splitRight
         case .splitDown: return .splitDown
+        case .togglePaneZoom: return .toggleSplitZoom
         case .newAgentChat, .cloudVM, .mobileConnect, .newSimulator,
              .copyWorkingDirectory, .copyProjectRoot, .copyScreen: return nil
         }

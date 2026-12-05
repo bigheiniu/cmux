@@ -18431,6 +18431,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 )
                 if didSplit { onExecuted?() }
                 return didSplit
+            case .togglePaneZoom:
+                guard let workspace = context.tabManager.selectedWorkspace,
+                      let panelId = workspace.focusedPanelId,
+                      workspace.toggleSplitZoom(panelId: panelId) else { return false }
+                onExecuted?()
+                return true
             case .copyWorkingDirectory, .copyProjectRoot, .copyScreen:
                 guard let copyAction = builtIn.terminalCopyAction else { return false }
                 let workspace = context.tabManager.selectedWorkspace

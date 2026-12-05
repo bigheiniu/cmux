@@ -195,22 +195,16 @@ struct TmuxWorkspacePaneOverlayStateBuilder {
         contentView: NSView?
     ) -> CGRect? {
         guard let panelId = workspace.focusedPanelId,
-              let panel = workspace.panels[panelId] else { return nil }
-        let paneRect = WorkspaceContentView.tmuxWorkspacePaneWindowOverlayRect(
+              workspace.panels[panelId] != nil else { return nil }
+        // The border outlines the whole pane, its tab strip included, so the
+        // focused pane reads as one unit (tabs and content together).
+        let geometry = WorkspaceContentView.tmuxPaneOverlayGeometry
+        if workspace.bonsplitController.isSplitZoomed {
+            return geometry.zoomedWindowFrameRect(layoutSnapshot: layoutSnapshot)
+        }
+        return geometry.windowPaneFrameRect(
             layoutSnapshot: layoutSnapshot,
             paneId: workspace.paneId(forPanelId: panelId)
-        )
-        let exactRect = contentView.flatMap { ContentView.tmuxWorkspacePaneExactRect(for: panel, in: $0) }
-        let isSplitZoomed = workspace.bonsplitController.isSplitZoomed
-        // Bonsplit's zoomed container covers the visible pane; hosted terminal
-        // views can include a tab-chrome offset during the zoom transition.
-        return WorkspaceContentView.tmuxPaneOverlayGeometry.preferredWindowOverlayRect(
-            exactRect: exactRect,
-            paneRect: paneRect,
-            isSplitZoomed: isSplitZoomed,
-            zoomedContainerRect: isSplitZoomed
-                ? WorkspaceContentView.tmuxPaneOverlayGeometry.zoomedWindowOverlayRect(layoutSnapshot: layoutSnapshot)
-                : nil
         )
     }
 }

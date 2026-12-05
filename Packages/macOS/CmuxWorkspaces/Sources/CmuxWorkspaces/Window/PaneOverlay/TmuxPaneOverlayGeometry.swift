@@ -49,7 +49,8 @@ public struct TmuxPaneOverlayGeometry: Sendable, Equatable {
     private func paneRect(
         layoutSnapshot: LayoutSnapshot?,
         paneId: PaneID?,
-        includeContainerOffset: Bool
+        includeContainerOffset: Bool,
+        keepsTopChrome: Bool = false
     ) -> CGRect? {
         guard let layoutSnapshot,
               let paneId,
@@ -72,7 +73,7 @@ public struct TmuxPaneOverlayGeometry: Sendable, Equatable {
                 dy: -CGFloat(layoutSnapshot.containerFrame.y)
             )
         }
-        return contentRect(rect)
+        return keepsTopChrome ? rect : contentRect(rect)
     }
 
     /// Resolves a pane's overlay rect in workspace-local coordinates (the
@@ -108,6 +109,28 @@ public struct TmuxPaneOverlayGeometry: Sendable, Equatable {
             paneId: paneId,
             includeContainerOffset: true
         )
+    }
+
+    /// A pane's whole frame in window-content coordinates, tab strip included,
+    /// for chrome that outlines the pane rather than its terminal content.
+    public func windowPaneFrameRect(
+        layoutSnapshot: LayoutSnapshot?,
+        paneId: PaneID?
+    ) -> CGRect? {
+        paneRect(
+            layoutSnapshot: layoutSnapshot,
+            paneId: paneId,
+            includeContainerOffset: true,
+            keepsTopChrome: true
+        )
+    }
+
+    /// The zoomed container's whole frame in window coordinates, tab strip
+    /// included.
+    public func zoomedWindowFrameRect(layoutSnapshot: LayoutSnapshot?) -> CGRect? {
+        guard let frame = layoutSnapshot?.containerFrame.cgRect,
+              frame.width > 1, frame.height > 1 else { return nil }
+        return CGRect(x: frame.minX, y: 0, width: frame.width, height: frame.height)
     }
 
     /// Returns the zoomed container's content rectangle in window coordinates,

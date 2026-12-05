@@ -49,7 +49,7 @@ extension Workspace {
     /// Toggles zoom on a pane through its selected panel, falling back to the
     /// bare Bonsplit toggle for a pane with no panel.
     @discardableResult
-    private func toggleSplitZoom(inPane paneId: PaneID) -> Bool {
+    func toggleSplitZoom(inPane paneId: PaneID) -> Bool {
         if let tab = bonsplitController.selectedTab(inPane: paneId),
            let panelId = panelIdFromSurfaceId(tab.id) {
             return toggleSplitZoom(panelId: panelId)

@@ -15508,6 +15508,9 @@ extension Workspace: BonsplitDelegate {
                             .flatMap { panelIdFromSurfaceId($0.id) }
                     )
                 }
+            case .togglePaneZoom:
+                // Zoom the pane whose button was clicked, not the focused one.
+                _ = toggleSplitZoom(inPane: pane)
             case .newTerminal, .newBrowser, .splitRight, .splitDown:
                 break
             }
