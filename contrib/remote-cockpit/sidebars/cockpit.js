@@ -297,19 +297,24 @@ function treeRowBody(r) {
       .cornerRadius(3)
       .help(() => (r().path === PINNED ? "Ignore all until something new needs you" : "Ignore until it needs you again"))
       .onTap(() => send(`dismiss:${r().path === PINNED ? "*" : r().name}`)),
-    // Shown in a pane: its number in accent; otherwise how long since it was used.
+    // Shown in a pane: a numbered pane badge (so it can't be read as a count
+    // like the folders'); otherwise how long since it was used.
+    Image(() => (r().slot && r().kind !== "folder" ? `${r().slot}.square.fill` : ""))
+      .font(fs(13))
+      .color("accent")
+      .fixedSize()
+      .help(() => (r().slot ? `Open in pane ${r().slot}` : "")),
     Text(() => {
       const row = r();
       if (row.kind === "folder") return `${row.count}`;
-      if (row.kind === "more") return "";
-      return row.slot ? `${row.slot}` : row.age;
+      if (row.kind === "more" || row.slot) return "";
+      return row.age;
     })
       .font(fs(10.5))
       .monospaced()
       .fixedSize()
       .layoutPriority(2)
-      .weight(() => (r().slot ? "semibold" : "regular"))
-      .color(() => (r().slot ? "accent" : "secondary")),
+      .secondary(),
   ])
     .paddingLeading(() => 6 + Math.round(12 * scale()) * (r().level ?? 0))
     .paddingTrailing(8)
