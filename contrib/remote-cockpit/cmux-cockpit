@@ -610,6 +610,29 @@ def panes_alive(rt, st):
 SIDEBAR_DIR = Path.home() / ".config" / "cmux" / "sidebars"
 SIDEBAR_SOURCES = Path(SELF).parent / "sidebars"
 FEED_KEY = "cockpit"
+FEED_DEBUG = os.environ.get("COCKPIT_FEED_DEBUG") == "1"
+PREVIEW_REFRESH = 60  # seconds between preview (tooltip) updates in the feed
+
+
+def trim_previews(previews, lines=4, width=100):
+    """{session: last few non-empty lines, each cut to `width`}: enough for a tooltip."""
+    out = {}
+    for name, text in previews.items():
+        rows = [r.rstrip()[:width] for r in str(text or "").splitlines() if r.strip()]
+        if rows:
+            out[name] = "\n".join(rows[-lines:])
+    return out
+
+
+def quantize(value, digits=2):
+    """Round floats (recursively) so meters don't re-push on noise-level changes."""
+    if isinstance(value, float):
+        return round(value, digits)
+    if isinstance(value, dict):
+        return {k: quantize(v, digits) for k, v in value.items()}
+    if isinstance(value, list):
+        return [quantize(v, digits) for v in value]
+    return value
 
 
 def native_supported():
@@ -1223,9 +1246,12 @@ def clip(s, width):
 
 
 def age(seconds):
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+    """Coarse on purpose: every change re-sends the feed, so minutes step by 5."""
+    for unit, size in (("d", 86400), ("h", 3600)):
         if seconds >= size:
             return f"{seconds // size}{unit}"
+    if seconds >= 300:
+        return f"{seconds // 300 * 5}m"
     return "now"
 
 
@@ -1975,6 +2001,7 @@ def cmd_feeder(a):
         tree_data = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
+    previews_out, previews_at = {}, 0.0
     notifier = Notifier(rt / "notified.json", rt.parent / "notify.lock")
     live_tree = False  # tree_data is the cached tree.json until the first live message
 
@@ -2162,6 +2189,13 @@ def cmd_feeder(a):
                             tree_data.get("previews") or {}, attached_names(tree_data.get("tree")), ws, surface_of)
         now = (tree_data or {}).get("now", int(time.time()))
         tabs = tree_feed(tree_data, st, now)
+        # Previews only feed hover tooltips but change with every line an agent
+        # prints; every feed change re-sends the whole feed to both sidebars,
+        # so refresh them at most once a minute and keep them short.
+        if time.time() - previews_at > PREVIEW_REFRESH or not previews_out:
+            fresh = trim_previews((tree_data or {}).get("previews") or {})
+            if fresh != previews_out:
+                previews_out, previews_at = fresh, time.time()
         if regroup_state.get("running") and (tree_data or {}).get("hot_at", 0) > regroup_state.get("sent", 0):
             regroup_state.update(running=False, text="热区 regrouped by tls at "
                                  + time.strftime("%H:%M", time.localtime(tree_data["hot_at"])))
@@ -2175,7 +2209,7 @@ def cmd_feeder(a):
                        "surface": leaf_surface(rt, l)}
                       for i, l in enumerate(leaves(st["tree"]))],
             "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
-            "previews": (tree_data or {}).get("previews") or {},
+            "previews": previews_out,
             "treeView": st.get("treeView") or "all",
             "open": st["open"],
             "view": st["view"],
@@ -2184,10 +2218,14 @@ def cmd_feeder(a):
                        "sessions": " ".join(v["sessions"].get(l, "") for l in leaves(v["tree"])
                                             if v["sessions"].get(l)) or "empty"}
                       for v in st["views"]],
-            "stats": stats_feed(stats_data, stats.online(30)),
+            "stats": quantize(stats_feed(stats_data, stats.online(30))),
         }
         # Push on change, and every 20s regardless so a relaunched cmux refills quickly.
         if feed != last_sent or time.time() - last_push > 20:
+            if FEED_DEBUG:
+                changed = sorted(k for k in feed if not last_sent or feed[k] != last_sent.get(k))
+                print(f"{time.strftime('%H:%M:%S')} push {len(json.dumps(feed))}B changed={changed}",
+                      file=sys.stderr, flush=True)
             if cmux_rpc("sidebar.feed.set", {"key": FEED_KEY, "value": feed}):
                 last_sent, last_push, failures = feed, time.time(), 0
             else:

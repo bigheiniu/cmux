@@ -448,3 +448,19 @@ class NotifierTests(Base):
         n.update({"A": "waiting"}, {}, {}, set(), "WS", {})
         n.update({"A": "waiting"}, {"A": "waiting"}, {}, set(), "WS", {})
         self.assertEqual(len(self.dismissals()), 1)
+
+
+class FeedSize(Base):
+    def test_previews_are_trimmed_and_floats_quantized(self):
+        long = "\n".join(f"line {i} " + "x" * 300 for i in range(12)) + "\n\n"
+        out = self.ck.trim_previews({"a": long, "b": "  \n "})
+        self.assertEqual(list(out), ["a"])
+        self.assertEqual(len(out["a"].splitlines()), 4)
+        self.assertTrue(out["a"].startswith("line 8 "))
+        self.assertTrue(all(len(r) <= 100 for r in out["a"].splitlines()))
+        self.assertEqual(self.ck.quantize({"cpu": 0.177302, "n": [0.5049, 3], "t": "x"}),
+                         {"cpu": 0.18, "n": [0.5, 3], "t": "x"})
+
+    def test_ages_step_by_five_minutes(self):
+        self.assertEqual([self.ck.age(s) for s in (0, 299, 300, 599, 3599, 3600, 90000)],
+                         ["now", "now", "5m", "5m", "55m", "1h", "1d"])
