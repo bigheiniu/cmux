@@ -431,21 +431,12 @@ def cmux_bg(*args):
 
 
 # ----------------------------------------------------------- appearance ---
-# Text size lives in the cockpit state; light/dark and the theme belong to the
-# cmux app the cockpit runs in (never the shared ~/.config/cmux/cmux.json).
+# Text size, light/dark and the theme are cmux's own Settings (Sidebar Font
+# Size, Themes). The cockpit sidebar scales its text by Sidebar Font Size.
 
-FONT_SCALES = (1.0, 1.15, 1.3, 1.5)
-THEME_PAIRS = {  # preset -> (light theme, dark theme), names from `cmux themes list`
-    "catppuccin": ("Catppuccin Latte", "Catppuccin Mocha"),
-    "github": ("GitHub Light Default", "GitHub Dark Default"),
-    "rosepine": ("Rose Pine Dawn", "Rose Pine Moon"),
-    "gruvbox": ("Gruvbox Light", "Gruvbox Dark"),
-    "nord": ("Nord Light", "Nord"),
-    "solarized": ("iTerm2 Solarized Light", "iTerm2 Solarized Dark"),
-    "everforest": ("Everforest Light Med", "Everforest Dark Hard"),
-}
 APP_SUPPORT = Path.home() / "Library" / "Application Support"
 RELEASE_BUNDLE = "com.cmuxterm.app"
+DEFAULT_SIDEBAR_FONT = 12.5  # cmux's default Sidebar Font Size (points)
 
 
 def app_bundle_id():
@@ -459,28 +450,11 @@ def app_bundle_id():
     return ""
 
 
-def get_appearance(bundle):
-    if not bundle:
-        return "system"
-    try:
-        r = subprocess.run(["defaults", "read", bundle, "appearanceMode"], capture_output=True, text=True, timeout=3)
-    except (OSError, subprocess.TimeoutExpired):
-        return "system"
-    v = r.stdout.strip()
-    return v if r.returncode == 0 and v in ("system", "light", "dark") else "system"
-
-
-def set_appearance(bundle, mode):
-    if bundle and mode in ("system", "light", "dark"):
-        subprocess.run(["defaults", "write", bundle, "appearanceMode", "-string", mode], timeout=3)
-        cmux("reload-config", timeout=15)  # terminals pick the light or dark half of the theme
-
-
 def own_ghostty_config(bundle):
     """A non-release build reads the release cmux's config.ghostty only while it
-    has none of its own, and `cmux themes set` creates one. Copy the release
-    file over first so its other settings carry on and the release app's file
-    is never written."""
+    has none of its own, and the first setting it saves creates one (dropping
+    everything else). Copy the release file over once so that never happens
+    and the release app's file is never written."""
     if not bundle or bundle == RELEASE_BUNDLE:
         return
     mine = APP_SUPPORT / bundle / "config.ghostty"
@@ -490,14 +464,25 @@ def own_ghostty_config(bundle):
         shutil.copyfile(release, mine)
 
 
-def set_theme(bundle, preset):
-    own_ghostty_config(bundle)
-    if preset in THEME_PAIRS:
-        light, dark = THEME_PAIRS[preset]
-        r = cmux("themes", "set", "--light", light, "--dark", dark, timeout=15)
-    else:
-        r = cmux("themes", "clear", timeout=15)
-    return bool(r and r.returncode == 0)
+def ghostty_config_path(bundle):
+    mine = APP_SUPPORT / bundle / "config.ghostty" if bundle else None
+    return mine if mine and mine.exists() else APP_SUPPORT / RELEASE_BUNDLE / "config.ghostty"
+
+
+def sidebar_font_scale(path):
+    """Sidebar Font Size from the config (last setting wins) over cmux's default."""
+    size = DEFAULT_SIDEBAR_FONT
+    try:
+        for line in path.read_text(errors="replace").splitlines():
+            key, eq, value = line.partition("=")
+            if eq and key.strip() == "sidebar-font-size":
+                try:
+                    size = min(20.0, max(10.0, float(value.strip())))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return round(size / DEFAULT_SIDEBAR_FONT, 3)
 
 
 class Notifier:
@@ -1753,6 +1738,9 @@ def cmd_bar(a):
 
 # --------------------------------------------------------------- feeder ---
 
+MIDWAY_SESSION_HOURS = 20  # length of a fresh mwinit session, for the Midway meter
+
+
 def stats_feed(data, online):
     if not data:
         return {"online": False}
@@ -1814,6 +1802,10 @@ def stats_feed(data, online):
         left = mw - time.time()
         out["midway"] = "expired" if left <= 0 else f"{int(left // 3600)}h {int(left % 3600 // 60):02d}m"
         out["midwayLow"] = left < 2 * 3600
+        # Share of a fresh session (mwinit gives MIDWAY_SESSION_HOURS) still left.
+        out["midwayFrac"] = round(max(0.0, min(1.0, left / (MIDWAY_SESSION_HOURS * 3600))), 3)
+        out["midwayDetail"] = ("Midway on dev02 has expired; run mwinit" if left <= 0 else
+                               "Midway on dev02 expires at " + time.strftime("%a %H:%M", time.localtime(mw)))
     if cc.get("month_tokens"):
         out["monthTok"] = human(cc["month_tokens"])
         out["monthCost"] = f"${cc['month_cost']:,.0f}"
@@ -2074,7 +2066,8 @@ def cmd_feeder(a):
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
     previews_out, previews_at = {}, 0.0
     bundle = app_bundle_id()
-    look = {"appearance": get_appearance(bundle)}
+    own_ghostty_config(bundle)
+    font = {"scale": 1.0, "mtime": None, "at": 0.0}
     notifier = Notifier(rt / "notified.json", rt.parent / "notify.lock")
     live_tree = False  # tree_data is the cached tree.json until the first live message
 
@@ -2110,21 +2103,6 @@ def cmd_feeder(a):
         elif verb == "refresh":  # header button: reload the tree and re-sync panes now
             tree.restart()
             reconcile(host, tab)
-        elif verb == "fontscale":
-            try:
-                v = float(arg)
-            except ValueError:
-                v = 0
-            if v in FONT_SCALES:
-                st["fontScale"] = v
-                save_state(host, tab, st)
-        elif verb == "appearance" and arg in ("system", "light", "dark"):
-            set_appearance(bundle, arg)
-            look["appearance"] = get_appearance(bundle)
-        elif verb == "theme" and (arg in THEME_PAIRS or arg == "default"):
-            if set_theme(bundle, arg):
-                st["theme"] = "" if arg == "default" else arg
-                save_state(host, tab, st)
         elif verb == "treeview" and arg in ("all", "recent", "hot"):
             st["treeView"] = arg
             save_state(host, tab, st)
@@ -2275,6 +2253,15 @@ def cmd_feeder(a):
             ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
             notifier.update(tree_data.get("agents") or {}, st.get("dismissed") or {},
                             tree_data.get("previews") or {}, attached_names(tree_data.get("tree")), ws, surface_of)
+        if time.time() - font["at"] > 2:  # follow Settings > Sidebar Font Size
+            font["at"] = time.time()
+            cfg = ghostty_config_path(bundle)
+            try:
+                m = cfg.stat().st_mtime
+            except OSError:
+                m = None
+            if m != font["mtime"]:
+                font.update(mtime=m, scale=sidebar_font_scale(cfg))
         now = (tree_data or {}).get("now", int(time.time()))
         tabs = tree_feed(tree_data, st, now)
         # Previews only feed hover tooltips but change with every line an agent
@@ -2299,9 +2286,7 @@ def cmd_feeder(a):
             "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
-            "fontScale": st.get("fontScale") if st.get("fontScale") in FONT_SCALES else 1.0,
-            "appearance": look["appearance"],
-            "theme": st.get("theme") or "",
+            "fontScale": font["scale"],
             "open": st["open"],
             "view": st["view"],
             "views": [{"name": v["name"], "current": v["name"] == st["view"],

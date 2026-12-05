@@ -467,23 +467,22 @@ class FeedSize(Base):
 
 
 class Appearance(Base):
-    def test_text_size_is_saved_and_fed(self):
-        self.write_state({"layout": "single", "slots": ["a"]})
-        st = self.ck.load_state("h", "t")
-        st["fontScale"] = 1.3
-        self.ck.save_state("h", "t", st)
-        self.assertEqual(self.ck.load_state("h", "t")["fontScale"], 1.3)
-        self.assertIn(1.3, self.ck.FONT_SCALES)
+    def test_sidebar_font_size_sets_the_scale(self):
+        cfg = Path(self.tmp.name) / "config.ghostty"
+        cfg.write_text("sidebar-font-size = 19\nfont-size = 14\n# sidebar-font-size = 11\nsidebar-font-size = 15\n")
+        self.assertEqual(self.ck.sidebar_font_scale(cfg), round(15 / 12.5, 3))
+        cfg.write_text("sidebar-font-size = 99\n")
+        self.assertEqual(self.ck.sidebar_font_scale(cfg), round(20 / 12.5, 3))
+        self.assertEqual(self.ck.sidebar_font_scale(Path(self.tmp.name) / "missing"), 1.0)
 
-    def test_theme_copies_the_release_config_before_writing_its_own(self):
+    def test_dev_build_gets_its_own_copy_of_the_release_config(self):
         root = Path(self.tmp.name) / "support"
         (root / "com.cmuxterm.app").mkdir(parents=True)
         (root / "com.cmuxterm.app" / "config.ghostty").write_text("keybind = shift+enter=text:\\x1b\\r\n")
         self.ck.APP_SUPPORT = root
-        calls = []
-        self.ck.cmux = lambda *a, timeout=10, check=False: (calls.append(a), type("R", (), {"returncode": 0})())[1]
-        self.assertTrue(self.ck.set_theme("com.example.dev", "nord"))
+        self.assertEqual(self.ck.ghostty_config_path("com.example.dev"), root / "com.cmuxterm.app" / "config.ghostty")
+        self.ck.own_ghostty_config("com.example.dev")
         self.assertIn("shift+enter", (root / "com.example.dev" / "config.ghostty").read_text())
-        self.assertEqual(calls, [("themes", "set", "--light", "Nord Light", "--dark", "Nord")])
-        self.ck.set_theme("com.cmuxterm.app", "default")  # the release app never gets a copy of itself
-        self.assertEqual(calls[-1], ("themes", "clear"))
+        self.assertEqual(self.ck.ghostty_config_path("com.example.dev"), root / "com.example.dev" / "config.ghostty")
+        self.ck.own_ghostty_config("com.cmuxterm.app")  # the release app is never copied onto itself
+        self.assertFalse((root / "com.cmuxterm.app" / "com.cmuxterm.app").exists())

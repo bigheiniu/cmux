@@ -22,6 +22,19 @@ function meter(frac) {
     .fixedSize();
 }
 
+// Like meter(), but for time left: full and green when fresh, red when nearly out.
+function timeMeter(frac) {
+  const f = () => Math.max(0, Math.min(1, frac() ?? 0));
+  const px = () => Math.round(f() * W);
+  const color = () => (f() < 0.1 ? "#FF453A" : f() < 0.25 ? "#FF9F0A" : "#30D158");
+  return HStack({ spacing: 0 }, [
+    Rectangle().fill(color).frame(() => ({ width: Math.max(2, px()), height: 4 })),
+    Rectangle().fill(TRACK).frame(() => ({ width: Math.max(0, W - Math.max(2, px())), height: 4 })),
+  ])
+    .cornerRadius(2)
+    .fixedSize();
+}
+
 function metric(icon, frac, value, detail) {
   return HStack({ spacing: 5 }, [
     Image(icon).font(10).secondary(),
@@ -76,13 +89,18 @@ sidebar(() =>
       .help(() => st().gpuDetail ?? "Foundry GPU nodes"),
     sep(),
     // Time left on dev02's Midway session (mwinit), like Claude Code's status line.
-    HStack({ spacing: 4 }, [
-      Text("Midway:").font(11).secondary(),
+    HStack({ spacing: 5 }, [
+      Image("key.fill").font(10).secondary(),
+      Text("Midway").font(11).secondary(),
+      timeMeter(() => st().midwayFrac),
       Text(() => st().midway ?? "–")
         .font(11)
         .monospaced()
-        .color(() => (st().midwayLow ? "orange" : "green")),
-    ]).fixedSize(),
+        .weight("medium")
+        .color(() => (st().midwayLow ? "orange" : "primary")),
+    ])
+      .fixedSize()
+      .help(() => st().midwayDetail ?? "Midway session on the remote host"),
     Spacer(),
     HStack({ spacing: 6 }, [
       Image("sparkles").font(10).color("#BF5AF2"),

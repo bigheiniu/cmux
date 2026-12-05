@@ -6,38 +6,10 @@
 // Install: cmux-cockpit up copies this file to ~/.config/cmux/sidebars/.
 
 const feed = () => (data.feeds() ?? {}).cockpit;
-// Text size: a scale the feeder saves (fontScale), shown at once on change.
-const [scaleLocal, setScaleLocal] = signal(null);
-const scale = () => {
-  const real = feed()?.fontScale ?? 1;
-  if (scaleLocal() !== null && scaleLocal() === real) setScaleLocal(null);
-  return scaleLocal() ?? real;
-};
-const fs = (n) => () => Math.round(n * scale());
-const SIZES = [["Small", 1], ["Medium", 1.15], ["Large", 1.3], ["Extra large", 1.5]];
-const THEMES = [
-  ["Default", ""], ["Catppuccin", "catppuccin"], ["GitHub", "github"], ["Rosé Pine", "rosepine"],
-  ["Gruvbox", "gruvbox"], ["Nord", "nord"], ["Solarized", "solarized"], ["Everforest", "everforest"],
-];
-function setScale(v) {
-  setScaleLocal(v);
-  send(`fontscale:${v}`);
-}
-function appearanceMenu() {
-  const mark = (on) => (on ? "✓ " : "   ");
-  return [
-    Menu("Text size", SIZES.map(([label, v]) =>
-      Button(() => `${mark(Math.abs(scale() - v) < 0.01)}${label}`, () => setScale(v)))),
-    Menu("Appearance", [["System", "system"], ["Light", "light"], ["Dark", "dark"]].map(([label, v]) =>
-      Button(() => `${mark((feed()?.appearance ?? "system") === v)}${label}`, () => send(`appearance:${v}`)))),
-    Menu("Theme (light / dark pair)", THEMES.map(([label, v]) =>
-      Button(() => `${mark((feed()?.theme ?? "") === v)}${label}`, () => send(`theme:${v || "default"}`)))),
-  ];
-}
-function nextScale() {
-  const i = SIZES.findIndex(([, v]) => Math.abs(scale() - v) < 0.01);
-  setScale(SIZES[(i + 1) % SIZES.length][1]);
-}
+// Text size follows cmux Settings > Sidebar > Sidebar Font Size (the feeder
+// reads it); light/dark and the theme are Settings > Themes.
+const scale = () => feed()?.fontScale ?? 1;
+const fs = (n) => () => Math.round(n * scale() * 10) / 10;
 // One field of the feed that only notifies when its content changes: the feeder
 // pushes the whole feed every few seconds (CPU, ages, previews), and without
 // this every push re-rendered every row, which made taps feel laggy.
@@ -131,7 +103,7 @@ function search() {
   return HStack({ spacing: 4 }, [
     Image("magnifyingglass").font(fs(10)).secondary(),
     TextField(() => query(), {
-      placeholder: "Find session (Return opens the first)",
+      placeholder: "Find session",
       autofocus: false,
       onEdit: (v) => setQuery(typeof v === "string" ? v : v?.text ?? ""),
       onSubmit: (v) => {
@@ -191,65 +163,64 @@ function startButton() {
     .onTap(() => send("start"));
 }
 
+const ARRANGE = [
+  Button("single  1", () => send("layout:single")),
+  Button("cols    1|2", () => send("layout:cols")),
+  Button("stack   1|2/3", () => send("layout:stack")),
+  Button("grid    2x2", () => send("layout:grid")),
+  Button("rows    1/2", () => send("layout:rows")),
+];
+
 function header() {
   return HStack({ spacing: 6 }, [
-    Text(() => feed()?.host ?? "cockpit").font(fs(14)).lineLimit(1),
-    Text(() => {
-      const f = feed();
-      if (!f) return "";
-      if (!f.online) return "✕ offline";
-      const lat = f.latency == null ? "" : ` · ${f.latency}ms`;
-      const rc = f.reconnects ? ` · ↻${f.reconnects}` : "";
-      return `● ${f.n}${lat}${rc}`;
-    })
-      .font(fs(11))
-      .color(() => (feed()?.online ? "green" : "orange")),
+    Circle({ size: 7 }).fill(() => (feed()?.online ? "#30D158" : "orange")),
+    Text(() => feed()?.host ?? "cockpit").font(fs(13)).weight("semibold").lineLimit(1),
     Spacer(),
-    Image("textformat.size").font(fs(11)).secondary().cursor("pointer")
-      .help("Click: next text size · Right-click: text size, light/dark, theme")
-      .onTap(nextScale)
-      .contextMenu(appearanceMenu()),
-    Image("arrow.clockwise").font(fs(11)).secondary().cursor("pointer")
+    Image("arrow.clockwise").font(fs(11)).secondary().cursor("pointer").fixedSize()
       .help("Refresh: reload the session tree now and re-sync the panes")
       .onTap(() => send("refresh")),
-    Text(() => (feed() ? feed().sketch : ""))
-      .font(fs(11))
-      .monospaced()
-      .secondary()
-      .fixedSize()
-      .layoutPriority(2)
-      .padding(3)
-      .hoverBackground("#8883")
-      .cornerRadius(4)
-      .cursor("pointer")
-      .help("Panes are free: split and resize them in cmux. Click to arrange into a preset.")
-      .onTap(() => send("layout:next"))
-      .contextMenu([
-        Button("single  1", () => send("layout:single")),
-        Button("cols    1|2", () => send("layout:cols")),
-        Button("stack   1|2/3", () => send("layout:stack")),
-        Button("grid    2x2", () => send("layout:grid")),
-        Button("rows    1/2", () => send("layout:rows")),
-      ]),
-  ]).paddingHorizontal(8);
+  ])
+    .paddingHorizontal(10)
+    .paddingVertical(2)
+    .help(() => {
+      const f = feed();
+      if (!f) return "";
+      if (!f.online) return `offline: ${f.error || "reconnecting"}`;
+      const lat = f.latency == null ? "" : ` · ${f.latency} ms`;
+      const rc = f.reconnects ? ` · ${f.reconnects} reconnects` : "";
+      return `${f.n} sessions${lat}${rc}`;
+    });
+}
+
+function sectionTitle(title, extra) {
+  return HStack({ spacing: 4 }, [
+    Text(title).font(fs(10)).weight("semibold").secondary().fixedSize(),
+    Spacer(),
+    ...(extra ?? []),
+  ]).paddingHorizontal(10).paddingTop(4);
 }
 
 // The panes of the current view, in layout order (left/top first). Click
 // focuses one; right-click to empty, split or close it.
 function slots() {
-  return ForEach({ items: () => feedSlots() ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
-    HStack({ spacing: 6 }, [
+  return VStack({ spacing: 1 }, [
+    sectionTitle("PANES"),
+    ForEach({ items: () => feedSlots() ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
+    HStack({ spacing: 8 }, [
       Text(() => `${s().i + 1}`)
-        .font(fs(11))
+        .font(fs(10))
         .monospaced()
-        .bold()
+        .fixedSize()
         .color(() => (activeSlot() === s().leaf ? "accent" : "secondary")),
-      Text(() => s().name || "—").font(fs(11)).lineLimit(1),
+      Text(() => s().name || "empty")
+        .font(fs(12))
+        .lineLimit(1)
+        .color(() => (s().name ? "primary" : "secondary")),
       Spacer(),
     ])
-      .paddingHorizontal(8)
+      .paddingHorizontal(10)
       .paddingVertical(2)
-      .background(() => (activeSlot() === s().leaf ? "#5A8DEE33" : null))
+      .background(() => (activeSlot() === s().leaf ? "#5A8DEE26" : null))
       .cornerRadius(5)
       .hoverBackground("#8882")
       .onTap(() => targetSlot(s().leaf, s().surface))
@@ -260,7 +231,8 @@ function slots() {
         Button("Empty this pane", () => send(`clear:${s().leaf}`)),
         Button("Close pane", () => send(`close:${s().leaf}`)).destructive(),
       ])
-  );
+    ),
+  ]);
 }
 
 // Session rows can be dragged onto a pane (center adds a tab, edges split) on
@@ -274,28 +246,32 @@ function treeRow(r) {
 }
 
 function treeRowBody(r) {
-  return HStack({ spacing: 4 }, [
+  const isFolder = () => r().kind === "folder";
+  return HStack({ spacing: 5 }, [
+    // Chevron (folders), star/clock (pinned) or nothing (sessions): fixed width keeps names aligned.
     Text(() => {
       const row = r();
-      const indent = "  ".repeat(row.level);
-      if (row.kind === "more") return `${indent}  ${openSet().has(row.path) ? "▾" : "▸"} ${row.name}`;
-      if (row.kind === "folder") {
-        if (row.pinned) return `${indent}${row.path === RECENT ? "\u25f7" : "\u2605"} ${row.name}`;
-        return `${indent}${openSet().has(row.path) ? "▾" : "▸"} ${row.name}/`;
-      }
-      return `${indent}  ${row.name}`;
+      if (row.kind === "folder" && row.pinned) return row.path === RECENT ? "\u25f7" : "\u2605";
+      if (row.kind === "folder" || row.kind === "more") return openSet().has(row.path) ? "\u25be" : "\u25b8";
+      return "";
     })
-      .font(fs(12))
-      .monospaced()
+      .font(fs(9))
+      .frame(() => ({ width: Math.round(10 * scale()) }))
+      .color(() => {
+        const row = r();
+        if (row.pinned) return row.path === RECENT ? "#30B0C7" : "orange";
+        return "secondary";
+      }),
+    Text(() => r().name)
+      .font(() => (isFolder() ? fs(12)() : fs(12.5)()))
       .lineLimit(1)
-      .weight(() => (r().kind === "folder" ? "semibold" : "regular"))
-      .italic(() => r().kind === "more")
+      .weight(() => (isFolder() ? "semibold" : "regular"))
+      .italic(() => r().kind === "more" || !!r().ungrouped)
       .color(() => {
         const row = r();
         if (row.kind === "more") return "secondary";
-        if (row.kind === "folder") return row.pinned ? (row.path === RECENT ? "#30B0C7" : "orange") : row.ungrouped ? "orange" : "blue";
-        if (row.slot) return "primary";
-        return row.idle ? "secondary" : "primary";
+        if (row.kind === "folder") return row.pinned ? (row.path === RECENT ? "#30B0C7" : "orange") : row.ungrouped ? "secondary" : "primary";
+        return row.idle && !row.slot ? "secondary" : "primary";
       }),
     Spacer(),
     Text(() => {
@@ -304,7 +280,7 @@ function treeRowBody(r) {
       if (row.kind === "folder") return row.waiting ? `\u25C6${row.waiting}` : row.working ? `\u25D0${row.working}` : "";
       return AGENT_GLYPH[row.agent] ?? "";
     })
-      .font(fs(11))
+      .font(fs(10.5))
       .fixedSize()
       .layoutPriority(2)
       .color(() => {
@@ -313,7 +289,7 @@ function treeRowBody(r) {
         return AGENT_COLOR[row.agent] ?? "secondary";
       }),
     Text(() => ((r().anc ?? [])[0] === PINNED || r().path === PINNED ? "\u2715" : ""))
-      .font(fs(10))
+      .font(fs(9.5))
       .secondary()
       .fixedSize()
       .padding(2)
@@ -321,21 +297,24 @@ function treeRowBody(r) {
       .cornerRadius(3)
       .help(() => (r().path === PINNED ? "Ignore all until something new needs you" : "Ignore until it needs you again"))
       .onTap(() => send(`dismiss:${r().path === PINNED ? "*" : r().name}`)),
+    // Shown in a pane: its number in accent; otherwise how long since it was used.
     Text(() => {
       const row = r();
       if (row.kind === "folder") return `${row.count}`;
       if (row.kind === "more") return "";
-      return `${row.slot ? "[" + row.slot + "]" : ""}${row.attached ? "●" : " "}${row.age}`;
+      return row.slot ? `${row.slot}` : row.age;
     })
-      .font(fs(11))
+      .font(fs(10.5))
       .monospaced()
       .fixedSize()
       .layoutPriority(2)
-      .color(() => (r().slot ? "green" : "secondary")),
+      .weight(() => (r().slot ? "semibold" : "regular"))
+      .color(() => (r().slot ? "accent" : "secondary")),
   ])
-    .paddingHorizontal(8)
-    .paddingVertical(1)
-    .background(() => (r().slot ? "#34C75922" : null))
+    .paddingLeading(() => 6 + Math.round(12 * scale()) * (r().level ?? 0))
+    .paddingTrailing(8)
+    .paddingVertical(() => (isFolder() ? 2 : 1))
+    .background(() => (r().slot ? "#5A8DEE1F" : null))
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
@@ -418,18 +397,17 @@ function viewRow(v) {
   const isCurrent = () => currentView() === v().name;
   return HStack({ spacing: 6 }, [
     Circle({ size: 6 }).fill(() => (isCurrent() ? "accent" : "#8886")),
-    Text(() => v().shown).font(fs(12)).weight(() => (isCurrent() ? "semibold" : "regular")).lineLimit(1).fixedSize(),
-    Text(() => v().sessions).font(fs(11)).secondary().lineLimit(1),
+    Text(() => v().shown).font(fs(12)).weight(() => (isCurrent() ? "semibold" : "regular")).lineLimit(1),
     Spacer(),
-    Text(() => v().sketch).font(fs(10)).monospaced().secondary().fixedSize(),
+    Text(() => v().sketch).font(fs(10)).secondary().fixedSize(),
   ])
-    .paddingHorizontal(8)
+    .paddingHorizontal(10)
     .paddingVertical(2)
     .cornerRadius(4)
     .background(() => (isCurrent() ? "#5A8DEE22" : null))
     .hoverBackground("#8882")
     .cursor("pointer")
-    .help("Click to switch, double-click to rename")
+    .help(() => `${v().sessions}\nClick to switch, double-click to rename`)
     .onTap(() => {
       setViewOverride(v().name);
       send("view:" + v().name);
@@ -442,11 +420,9 @@ function viewRow(v) {
 }
 function views() {
   return VStack({ spacing: 1 }, [
-    HStack({ spacing: 4 }, [
-      Text("VIEWS").font(fs(10)).weight("semibold").secondary(),
-      Spacer(),
-      Image("plus").font(fs(11)).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
-    ]).paddingHorizontal(8),
+    sectionTitle("VIEWS", [
+      Image("plus").font(fs(10)).secondary().cursor("pointer").fixedSize().help("New empty view").onTap(() => send("newview")),
+    ]).contextMenu([Button("New view", () => send("newview")), Divider(), ...ARRANGE]),
     ForEach({ items: () => viewItems(), key: (v) => v.key }, (v) => (v().editing ? viewEditor(v) : viewRow(v))),
   ]);
 }
@@ -455,6 +431,8 @@ function tabs() {
   const tab = (id, label, hint) =>
     Text(label)
       .font(fs(11))
+      .lineLimit(1)
+      .fixedSize()
       .weight(() => (treeTab() === id ? "semibold" : "regular"))
       .color(() => (treeTab() === id ? "accent" : "secondary"))
       .paddingHorizontal(8)
@@ -485,14 +463,18 @@ function tabs() {
 const tree = () =>
   Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow);
 
-// Views | slots | tree as resizable sections (drag the dividers; heights are
-// remembered). Older cmux builds without VSplit get the plain stacked column.
+// Views | panes | tree as resizable sections (drag the dividers; heights are
+// remembered under the VSplit id). Older cmux builds without VSplit get one column.
 sidebar(() =>
   typeof VSplit === "function"
     ? VStack({ spacing: 4, fill: true }, [
         header(),
         startButton(),
-        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), VStack({ spacing: 2 }, [tabs(), search(), tree()])]),
+        VSplit({ id: "cockpit-v3", fractions: "0.07,0.16" }, [
+          views(),
+          slots(),
+          VStack({ spacing: 2 }, [tabs(), search(), tree()]),
+        ]),
       ])
-    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), tabs(), search(), tree()])
+    : VStack({ spacing: 4 }, [header(), startButton(), views(), slots(), Divider(), tabs(), search(), tree()])
 );
