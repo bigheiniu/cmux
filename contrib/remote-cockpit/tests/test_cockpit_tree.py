@@ -1,5 +1,6 @@
 """Free-layout model tests: python3 -m unittest discover -s contrib/remote-cockpit/tests"""
 import os
+import shlex
 import time
 import importlib.machinery
 import importlib.util
@@ -486,3 +487,23 @@ class Appearance(Base):
         self.assertEqual(self.ck.ghostty_config_path("com.example.dev"), root / "com.example.dev" / "config.ghostty")
         self.ck.own_ghostty_config("com.cmuxterm.app")  # the release app is never copied onto itself
         self.assertFalse((root / "com.cmuxterm.app" / "com.cmuxterm.app").exists())
+
+
+class DefaultTerminal(Base):
+    def test_new_terminal_runs_interactive_ssh_over_shared_master(self):
+        argv = shlex.split(self.ck.host_shell_command("dev02"))
+        self.assertEqual(argv[:2], ["env", "TERM=xterm-256color"])
+        self.assertIn("-tt", argv)
+        self.assertEqual(argv[-1], "dev02")
+        self.assertTrue(any(a.startswith("ControlPath=") for a in argv))
+
+    def test_set_default_terminal_targets_the_workspace(self):
+        calls = []
+        orig = self.ck.cmux_rpc_json
+        self.addCleanup(setattr, self.ck, "cmux_rpc_json", orig)
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: calls.append((m, p)) or {"ok": True}
+        self.assertTrue(self.ck.set_default_terminal("WS", "dev02"))
+        self.assertEqual(calls[0][0], "workspace.set_default_terminal_command")
+        self.assertEqual(calls[0][1]["workspace_id"], "WS")
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: None
+        self.assertFalse(self.ck.set_default_terminal("WS", "dev02"))
