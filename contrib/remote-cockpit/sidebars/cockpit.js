@@ -115,6 +115,59 @@ function search() {
     }).font(fs(12)),
   ]).paddingHorizontal(8).paddingVertical(2);
 }
+// Ask Claude: the query goes to a Claude session on the host, which ranks
+// sessions by what they are about (cwd and recent output), not only by name.
+const findFeed = pick(() => feed()?.find);
+const askItems = computed(() => {
+  const q = query().trim();
+  const f = findFeed();
+  const items = [];
+  if (q && !(f?.running && f.query === q)) items.push({ key: "ask", kind: "ask", q });
+  if (f) {
+    items.push({ key: "status", kind: "status", text: f.text, running: f.running });
+    (f.matches ?? []).forEach((m, i) => items.push({ key: "m\u0001" + m.session, kind: "match", rank: i + 1, name: m.session, why: m.why }));
+  }
+  return items;
+});
+function askRow(it) {
+  const k = it().kind;
+  if (k === "ask")
+    return HStack({ spacing: 5 }, [
+      Image("sparkles").font(fs(10)).color("accent"),
+      Text(() => `Ask Claude: \u201c${it().q}\u201d`).font(fs(11.5)).color("accent").lineLimit(1),
+      Spacer(),
+    ])
+      .paddingHorizontal(8)
+      .paddingVertical(2)
+      .cornerRadius(4)
+      .hoverBackground("#8882")
+      .cursor("pointer")
+      .help("Send this to the bmux-find Claude session on the host; it ranks sessions by what they are about")
+      .onTap(() => send("find:" + it().q));
+  if (k === "status")
+    return HStack({ spacing: 5 }, [
+      Image(() => (it().running ? "hourglass" : "sparkles")).font(fs(10)).secondary(),
+      Text(() => it().text).font(fs(10.5)).secondary().lineLimit(1),
+      Spacer(),
+      Image("xmark.circle.fill").font(fs(10)).secondary().cursor("pointer").help("Clear").onTap(() => send("findclear")),
+    ]).paddingHorizontal(8);
+  const h = HStack({ spacing: 5 }, [
+    Text(() => `${it().rank}`).font(fs(10)).monospaced().secondary().frame(() => ({ width: Math.round(12 * scale()) })),
+    Text(() => it().name).font(fs(12)).lineLimit(1).layoutPriority(1),
+    Text(() => it().why).font(fs(10)).secondary().lineLimit(1),
+    Spacer(),
+  ])
+    .paddingHorizontal(8)
+    .paddingVertical(1)
+    .cornerRadius(4)
+    .hoverBackground("#8882")
+    .cursor("pointer")
+    .help(() => it().why)
+    .onTap(() => send(`put:${it().name}`));
+  return draggable(h, JSON.stringify({ session: it().name }));
+}
+const ask = () => ForEach({ items: () => askItems(), key: (it) => it.key }, askRow);
+
 function onTreeMove(id, index) {
   const rows = visibleRows();
   const dragged = rows.find((r) => r.id === id);
@@ -478,8 +531,8 @@ sidebar(() =>
         VSplit({ id: "cockpit-v3", fractions: "0.07,0.16" }, [
           views(),
           slots(),
-          VStack({ spacing: 2 }, [tabs(), search(), tree()]),
+          VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
         ]),
       ])
-    : VStack({ spacing: 4 }, [header(), startButton(), views(), slots(), Divider(), tabs(), search(), tree()])
+    : VStack({ spacing: 4 }, [header(), startButton(), views(), slots(), Divider(), tabs(), search(), ask(), tree()])
 );

@@ -537,3 +537,30 @@ class AskFind(Base):
         self.assertEqual(self.ck.parse_find_result({"id": "r1", "matches": []}, "r1", set()), [])
         many = {"id": "r1", "matches": [{"session": f"s{i}", "why": ""} for i in range(20)]}
         self.assertEqual(len(self.ck.parse_find_result(many, "r1", {f"s{i}" for i in range(20)})), 8)
+
+
+class FindScreen(Base):
+    def parse(self, text):
+        src = self.ck.REMOTE
+        i, j = src.index("FIND_LINE = re.compile("), src.index("def find_answer(")
+        ns = {"re": __import__("re")}
+        exec(src[i:j], ns)
+        return ns["parse_find_screen"](text)
+
+    def test_reads_latest_complete_answer_in_rank_order(self):
+        screen = "\n".join([
+            "> [bmux find] ... `BMUXFIND 0123abcd <rank> <session name> - <why>`, then `BMUXFIND 0123abcd END` (just",
+            "⏺ BMUXFIND 0123abcd 2 swe-c - SWE env",
+            "  BMUXFIND 0123abcd 1 synthetic-data — data generation",
+            "  `BMUXFIND 0123abcd END`",
+            "> next query",
+            "⏺ BMUXFIND 89abcdef 1 swe-basic - still typing",
+        ])
+        a = self.parse(screen)
+        self.assertEqual(a["id"], "0123abcd")
+        self.assertEqual([m["session"] for m in a["matches"]], ["synthetic-data", "swe-c"])
+        self.assertEqual(a["matches"][0]["why"], "data generation")
+
+    def test_no_answer_until_end(self):
+        self.assertIsNone(self.parse("BMUXFIND 0123abcd 1 swe-c - x"))
+        self.assertEqual(self.parse("BMUXFIND 0123abcd END")["matches"], [])
