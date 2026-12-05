@@ -10,6 +10,8 @@ struct SceneVSplitView: View {
     @Environment(\.sceneStore) private var store
     @AppStorage("cmux.customSidebar.vsplitFractions") private var storedJSON: String = "{}"
     @State private var dragStart: [Double]?
+    /// Heights while a divider is held; written to storage once, on release.
+    @State private var live: [Double]?
 
     private let minSection: CGFloat = 28
     private let handleHeight: CGFloat = 9
@@ -21,6 +23,11 @@ struct SceneVSplitView: View {
     private var key: String { node.string("id") ?? "default" }
 
     private var fractions: [Double] {
+        if let live, live.count == max(0, sections.count - 1) { return live }
+        return storedFractions
+    }
+
+    private var storedFractions: [Double] {
         let count = max(0, sections.count - 1)
         let stored = (try? JSONDecoder().decode([String: [Double]].self, from: Data(storedJSON.utf8)))?[key]
         let defaults = (node.string("fractions") ?? "")
@@ -53,8 +60,13 @@ struct SceneVSplitView: View {
                     }
                 }
             }
+            .coordinateSpace(name: Self.space)
         }
     }
+
+    /// Drags are measured here, not on the divider: the divider moves with the
+    /// drag, so a translation in its own frame feeds back and the sections jitter.
+    private static let space = "cmux.vsplit"
 
     private func section(_ id: String) -> some View {
         ScrollView {
@@ -79,22 +91,39 @@ struct SceneVSplitView: View {
             if inside { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() }
         }
         .gesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
                 .onChanged { value in
-                    let start = dragStart ?? fractions
+                    let start = dragStart ?? storedFractions
                     if dragStart == nil { dragStart = start }
-                    var next = start
-                    let minFraction = Double(minSection / usable)
-                    let delta = Double(value.translation.height / usable)
-                    // Growing section `index` takes from the one below it (or
-                    // from the last, fill section when that is the neighbour).
-                    let below = index + 1 < next.count ? next[index + 1] : 1 - next.reduce(0, +)
-                    let grow = min(max(delta, minFraction - next[index]), below - minFraction)
-                    next[index] += grow
-                    if index + 1 < next.count { next[index + 1] -= grow }
-                    store(next)
+                    live = SceneVSplitMath.resized(
+                        start, index: index, translation: Double(value.translation.height),
+                        usable: Double(usable), minSection: Double(minSection)
+                    )
                 }
-                .onEnded { _ in dragStart = nil }
+                .onEnded { _ in
+                    if let live { store(live) }
+                    live = nil
+                    dragStart = nil
+                }
         )
+    }
+}
+
+/// Divider math for ``SceneVSplitView``: the heights after dragging divider
+/// `index` by `translation` points from where the drag started. Section
+/// `index` grows by what the one below it gives up (the fill section when
+/// `index` is the last divider); no section goes below `minSection`.
+enum SceneVSplitMath {
+    static func resized(
+        _ start: [Double], index: Int, translation: Double, usable: Double, minSection: Double
+    ) -> [Double] {
+        guard index >= 0, index < start.count, usable > 0 else { return start }
+        var next = start
+        let minFraction = minSection / usable
+        let below = index + 1 < next.count ? next[index + 1] : 1 - next.reduce(0, +)
+        let grow = min(max(translation / usable, minFraction - next[index]), below - minFraction)
+        next[index] += grow
+        if index + 1 < next.count { next[index + 1] -= grow }
+        return next
     }
 }
