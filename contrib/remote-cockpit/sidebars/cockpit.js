@@ -332,6 +332,78 @@ const currentView = () => {
   if (viewOverride() !== null && viewOverride() === real) setViewOverride(null);
   return viewOverride() ?? real;
 };
+// Double-click a view (or its Rename menu item) to edit its name in place;
+// Return commits, Escape cancels. The edit key remounts the row as an editor.
+const [editingView, setEditingView] = signal(null);
+// Optimistic names: feed name -> {to, at}. Dropped once the feed no longer has
+// the old name (applied) or after a few seconds (the feeder refused it).
+const viewRenames = new Map();
+const [renameTick, setRenameTick] = signal(0);
+const viewItems = computed(() => {
+  renameTick();
+  const editing = editingView();
+  const list = feedViews() ?? [];
+  const live = new Set(list.map((v) => v.name));
+  for (const [from, r] of [...viewRenames]) {
+    if (!live.has(from) || Date.now() - r.at > 8000) viewRenames.delete(from);
+  }
+  return list.map((v) => ({
+    ...v,
+    shown: viewRenames.get(v.name)?.to ?? v.name,
+    // "\u0001" can't occur in a view name (the feeder strips control characters)
+    key: (editing === v.name ? "edit\u0001" : "view\u0001") + v.name,
+    editing: editing === v.name,
+  }));
+});
+function renameView(feedName, to) {
+  setEditingView(null);
+  const chars = Array.from((to ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().split(/\s+/).join(" "));
+  const name = chars.slice(0, 40).join(""); // by code point, so an emoji is never cut in half
+  const shown = (viewItems() ?? []).map((v) => v.shown);
+  const from = viewRenames.get(feedName)?.to ?? feedName; // the feeder applies renames in order
+  if (!name || name === from || shown.includes(name)) return;
+  viewRenames.set(feedName, { to: name, at: Date.now() });
+  setRenameTick(renameTick() + 1);
+  send("renameview:" + JSON.stringify({ from, to: name }));
+}
+function viewEditor(v) {
+  return HStack({ spacing: 6 }, [
+    Circle({ size: 6 }).fill(() => (currentView() === v().name ? "accent" : "#8886")),
+    TextField(() => v().shown, {
+      placeholder: "View name",
+      onSubmit: (t) => renameView(v().name, typeof t === "string" ? t : t?.text ?? ""),
+      onCancel: () => setEditingView(null),
+    }).font(12),
+  ])
+    .paddingHorizontal(8)
+    .paddingVertical(2);
+}
+function viewRow(v) {
+  const isCurrent = () => currentView() === v().name;
+  return HStack({ spacing: 6 }, [
+    Circle({ size: 6 }).fill(() => (isCurrent() ? "accent" : "#8886")),
+    Text(() => v().shown).font(12).weight(() => (isCurrent() ? "semibold" : "regular")).lineLimit(1).fixedSize(),
+    Text(() => v().sessions).font(11).secondary().lineLimit(1),
+    Spacer(),
+    Text(() => v().sketch).font(10).monospaced().secondary().fixedSize(),
+  ])
+    .paddingHorizontal(8)
+    .paddingVertical(2)
+    .cornerRadius(4)
+    .background(() => (isCurrent() ? "#5A8DEE22" : null))
+    .hoverBackground("#8882")
+    .cursor("pointer")
+    .help("Click to switch, double-click to rename")
+    .onTap(() => {
+      setViewOverride(v().name);
+      send("view:" + v().name);
+    })
+    .onDoubleTap(() => setEditingView(v().name))
+    .contextMenu([
+      Button("Rename view", () => setEditingView(v().name)),
+      Button("Delete view", () => send("delview:" + v().name)).destructive(),
+    ]);
+}
 function views() {
   return VStack({ spacing: 1 }, [
     HStack({ spacing: 4 }, [
@@ -339,26 +411,7 @@ function views() {
       Spacer(),
       Image("plus").font(11).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
     ]).paddingHorizontal(8),
-    ForEach({ items: () => feedViews() ?? [], key: (v) => v.name }, (v) =>
-      HStack({ spacing: 6 }, [
-        Circle({ size: 6 }).fill(() => (currentView() === v().name ? "accent" : "#8886")),
-        Text(() => v().name).font(12).weight(() => (currentView() === v().name ? "semibold" : "regular")).lineLimit(1).fixedSize(),
-        Text(() => v().sessions).font(11).secondary().lineLimit(1),
-        Spacer(),
-        Text(() => v().sketch).font(10).monospaced().secondary().fixedSize(),
-      ])
-        .paddingHorizontal(8)
-        .paddingVertical(2)
-        .cornerRadius(4)
-        .background(() => (currentView() === v().name ? "#5A8DEE22" : null))
-        .hoverBackground("#8882")
-        .cursor("pointer")
-        .onTap(() => {
-          setViewOverride(v().name);
-          send("view:" + v().name);
-        })
-        .contextMenu([Button("Delete view", () => send("delview:" + v().name)).destructive()])
-    ),
+    ForEach({ items: () => viewItems(), key: (v) => v.key }, (v) => (v().editing ? viewEditor(v) : viewRow(v))),
   ]);
 }
 

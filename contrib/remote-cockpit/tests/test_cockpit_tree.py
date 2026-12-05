@@ -272,6 +272,21 @@ class Views(Base):
         self.assertEqual(sorted(self.kicked), sorted(before))
         self.assertNotIn(("rebuild",), self.rpc)
 
+    def test_rename_keeps_the_view_current_and_rejects_taken_names(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        self.ck.switch_view("h", "t", "", create=True)  # "view 2", now current
+        self.assertTrue(self.ck.rename_view("h", "t", "view 2", "  eval   runs "))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual([v["name"] for v in st["views"]], ["view 1", "eval runs"])
+        self.assertEqual(st["view"], "eval runs")
+        self.assertFalse(self.ck.rename_view("h", "t", "eval runs", "view 1"))
+        self.assertFalse(self.ck.rename_view("h", "t", "eval runs", "   "))
+        self.assertFalse(self.ck.rename_view("h", "t", "missing", "x"))
+        self.assertTrue(self.ck.rename_view("h", "t", "view 1", "main"))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["view"], "eval runs")
+        self.assertEqual(self.ck.slot_names(next(v for v in st["views"] if v["name"] == "main")), ["a", "b"])
+
     def test_different_shape_rebuilds(self):
         self.write_state({"layout": "cols", "slots": ["a", "b"], "view": "v1",
                           "views": [{"name": "v1", "layout": "cols", "slots": ["a", "b"]},
@@ -308,3 +323,128 @@ class TreeTabs(Base):
             self.assertEqual(rows[0]["name"], "Needs you")
         self.assertTrue(all(r["path"].startswith("h:") for r in tabs["hot"] if r["kind"] == "folder" and not r.get("pinned")))
         self.assertEqual(len({r["id"] for r in tabs["hot"]}), len(tabs["hot"]))
+
+
+class ReviewFixes(Base):
+    def test_switching_to_a_view_with_more_tabs_rebuilds_instead_of_crashing(self):
+        ck = self.ck
+        self.assertNotEqual(ck.shape({"leaf": "p1"}), ck.shape({"leaf": "p3", "tabs": ["p4"]}))
+        self.write_state({"layout": "single", "slots": ["a"]})
+        st = ck.load_state("h", "t")
+        st["views"].append({"name": "tabs", "tree": {"leaf": "p3", "tabs": ["p4"]},
+                            "sessions": {"p3": "b", "p4": "c"}, "active": "p3", "mru": []})
+        ck.save_state("h", "t", st)
+        st = ck.switch_view("h", "t", "tabs")
+        self.assertEqual(st["tree"], {"leaf": "p3", "tabs": ["p4"]})
+        self.assertIn(("rebuild",), self.rpc)
+
+    def test_sketch_and_split_budget_count_panes_not_tabs(self):
+        ck = self.ck
+        cols = ck.tsplit("horizontal", {"leaf": "p1", "tabs": ["p3"]}, {"leaf": "p2"})
+        self.assertEqual(ck.sketch(cols), ck.sketch(ck.tsplit("horizontal", {"leaf": "p1"}, {"leaf": "p2"})))
+        self.assertEqual(ck.panes(cols), ["p1", "p2"])
+
+    def test_focused_pane_makes_its_selected_tab_active(self):
+        self.write_state({"layout": "single", "slots": ["a"]})
+        st = self.ck.load_state("h", "t")
+        (l1,) = self.ck.leaves(st["tree"])
+        st["tree"] = {"leaf": l1, "tabs": ["p9"]}
+        st["sessions"]["p9"] = "b"
+        self.ck.save_state("h", "t", st)
+        self.surfaces(st)
+        (self.rt / "p9.surface").write_text("S-p9")
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}", "S-p9"], "selected_surface_id": "S-p9", "focused": True}]
+        reply = {"windows": [{"workspaces": [{"id": "WS", "layout": {"pane": {"id": "P1"}}, "panes": panes}]}]}
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: reply
+        self.ck.reconcile("h", "t")
+        self.assertEqual(self.ck.load_state("h", "t")["active"], "p9")
+
+    def test_failed_tab_puts_the_moved_session_back(self):
+        self.write_state({"layout": "cols", "slots": ["a", "c"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        self.frames = {l1: (800, 800), l2: (800, 800)}
+        real = self.ck.cmux_rpc_json
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: None if m == "surface.create" else real(m, p, timeout)
+        self.assertIsNone(self.ck.add_tab("h", "t", l1, "c"))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["sessions"].get(l2), "c")
+        self.assertEqual(self.ck.leaves(st["tree"]), [l1, l2])
+
+    def test_rename_strips_lone_surrogates_and_control_characters(self):
+        self.write_state({"layout": "single", "slots": ["a"]})
+        self.assertTrue(self.ck.rename_view("h", "t", "view 1", "a\ud83d\u0001b"))
+        self.assertEqual(self.ck.load_state("h", "t")["view"], "ab")
+
+
+class NotifierTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.ck.cmux = lambda *a, timeout=10, check=False: (self.calls.append(a), type(
+            "R", (), {"returncode": 0, "stdout": '{"id": "N-%d"}' % len(self.calls)})())[1]
+        self.ck.cmux_bg = lambda *a: self.calls.append(a)
+        real_thread = self.ck.threading.Thread
+        self.addCleanup(setattr, self.ck.threading, "Thread", real_thread)
+        self.ck.threading.Thread = lambda target, args=(), daemon=None, kwargs=None: type(
+            "T", (), {"start": lambda self_: target(*args)})()
+
+    def make(self):
+        return self.ck.Notifier(self.rt / "notified.json", self.rt / "lock")
+
+    def posts(self):
+        return [a for a in self.calls if a[0] == "notify"]
+
+    def dismissals(self):
+        return [a for a in self.calls if a[0] == "dismiss-notification"]
+
+    def test_posts_once_survives_empty_snapshot_and_withdraws_on_move(self):
+        n = self.make()
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        n.update({"A": "waiting"}, {}, {"A": "line1\nAllow edit?"}, set(), "WS", {"A": "S1"})
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("Allow edit?", self.posts()[0])
+        self.assertIn("S1", self.posts()[0])
+        n.update({}, {}, {}, set(), "WS", {})  # tmux hiccup
+        n.update({"A": "waiting"}, {}, {}, set(), "WS", {})
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.dismissals(), [])
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        self.assertEqual(len(self.dismissals()), 1)
+
+    def test_restarted_feeder_can_still_withdraw(self):
+        n = self.make()
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        n.update({"A": "waiting"}, {}, {}, set(), "WS", {})
+        n2 = self.make()  # new process, but n still holds the lock in this test; release it
+        import os as _os
+        _os.close(n.owner)
+        n2.update({"A": "waiting"}, {}, {}, set(), "WS", {})
+        n2.update({"A": "working"}, {}, {}, set(), "WS", {})
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(len(self.dismissals()), 1)
+
+    def test_finished_survives_a_reconnect_but_clears_on_attach(self):
+        n = self.make()
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        n.update({"A": "done"}, {}, {}, set(), "WS", {})
+        n.update({"A": "idle"}, {}, {}, set(), "WS", {})  # reconnect forgot unread state
+        self.assertEqual(self.dismissals(), [])
+        n.update({"A": "idle"}, {}, {}, {"A"}, "WS", {})
+        self.assertEqual(len(self.dismissals()), 1)
+
+    def test_second_feeder_on_the_host_stays_quiet(self):
+        a, b = self.make(), self.make()
+        for n in (a, b):
+            n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        for n in (a, b):
+            n.update({"A": "waiting"}, {}, {}, set(), "WS", {})
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_ignored_session_is_withdrawn(self):
+        n = self.make()
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        n.update({"A": "waiting"}, {}, {}, set(), "WS", {})
+        n.update({"A": "waiting"}, {"A": "waiting"}, {}, set(), "WS", {})
+        self.assertEqual(len(self.dismissals()), 1)

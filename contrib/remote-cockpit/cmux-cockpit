@@ -26,6 +26,7 @@ import argparse
 import base64
 import curses
 import datetime
+import fcntl
 import json
 import locale
 import os
@@ -108,7 +109,23 @@ def find_pane(node, leaf):
 
 
 def shape(node):
-    return "L" if "leaf" in node else "(" + node["split"][0] + shape(node["a"]) + shape(node["b"]) + ")"
+    if "leaf" in node:
+        return "L" * len(leaves(node))  # a pane with tabs is "LL...", so it never maps onto a plain pane
+    return "(" + node["split"][0] + shape(node["a"]) + shape(node["b"]) + ")"
+
+
+def panes(node):
+    """One id per pane (its first leaf), ignoring extra tabs."""
+    if not node:
+        return []
+    return [node["leaf"]] if "leaf" in node else panes(node["a"]) + panes(node["b"])
+
+
+def first_tabs(node):
+    """The tree with every pane reduced to its first leaf (for preset matching)."""
+    if "leaf" in node:
+        return {"leaf": node["leaf"]}
+    return dict(node, a=first_tabs(node["a"]), b=first_tabs(node["b"]))
 
 
 def tsplit(direction, a, b, ratio=0.5):
@@ -151,9 +168,10 @@ def remove_leaf(node, leaf):
 
 
 def sketch(node):
-    n = len(leaves(node))
+    flat = first_tabs(node)
+    n = len(panes(node))
     for name, (count, sk) in LAYOUTS.items():
-        if count == n and shape(arrange(name, leaves(node))) == shape(node):
+        if count == n and shape(arrange(name, panes(node))) == shape(flat):
             return sk
     return f"{n} panes"
 
@@ -414,31 +432,72 @@ def cmux_bg(*args):
 class Notifier:
     """Needs-you as cmux notifications: a banner (and the bell's list) when a
     session starts waiting on a prompt or finishes; withdrawn once it moves on,
-    is ignored with ✕, or nobody needs it any more. States present when the
-    feeder starts are taken as already seen, so a restart does not re-notify."""
+    is ignored with ✕, or is attached. States present at the first live tree
+    are taken as already seen, so a restart does not re-notify; posted ids are
+    kept in `path` so a restarted feeder can still withdraw them. Only one
+    feeder per host notifies (it holds `lock`), so two cockpit tabs on one host
+    don't double up."""
 
     WANT = ("waiting", "done")
 
-    def __init__(self):
-        self.seen = None   # {name: state} at the last update
-        self.posted = {}   # {name: (state, notification id or "")}
+    def __init__(self, path, lock):
+        self.path, self.lock_path = path, lock
+        self.seen = None   # {name: state} at the last live update
+        self.posted = {}   # {name: [state, notification id or ""]}
         self.lock = threading.Lock()
+        self.owner = None
+        try:
+            self.posted = {n: list(v) for n, v in json.loads(path.read_text()).items()
+                           if isinstance(v, list) and len(v) == 2}
+        except (OSError, ValueError, AttributeError):
+            pass
 
-    def update(self, agents, dismissed, previews, workspace, surface_of):
+    def leader(self):
+        if self.owner is None:
+            try:
+                fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.owner = fd  # held for the life of the process
+            except OSError:
+                return False
+        return True
+
+    def save(self):
+        try:
+            self.path.write_text(json.dumps(self.posted))
+        except OSError:
+            pass
+
+    def update(self, agents, dismissed, previews, attached, workspace, surface_of):
+        if not agents or not self.leader():
+            return  # an empty snapshot is a tmux hiccup, not every session moving on
         want = {n: a for n, a in agents.items() if a in self.WANT and dismissed.get(n) != a}
         if self.seen is None:
             self.seen = dict(agents)
+            with self.lock:  # adopt what an earlier feeder posted that still holds
+                keep = {n: v for n, v in self.posted.items() if want.get(n) == v[0]}
+                gone = [v[1] for n, v in self.posted.items() if n not in keep]
+                self.posted = keep
+            self._withdraw(gone)
+            self.save()
             return
+
+        def moved_on(n, a):
+            now = want.get(n)
+            if now == a:
+                return n in attached and a == "done"
+            # "done" also reads as "idle" after a reconnect forgets unread state;
+            # only attaching (or new work) clears a finished session.
+            return not (a == "done" and agents.get(n) == "idle" and n not in attached)
+
         with self.lock:
-            stale = [n for n, (a, _) in self.posted.items() if want.get(n) != a]
+            stale = [n for n, (a, _) in self.posted.items() if moved_on(n, a)]
             gone = [self.posted.pop(n)[1] for n in stale]
-        for nid in gone:
-            if nid:
-                cmux_bg("dismiss-notification", "--id", nid)
+        self._withdraw(gone)
         for n, a in want.items():
-            if self.seen.get(n) != a and n not in self.posted:
+            if self.seen.get(n) != a and n not in self.posted and not (a == "done" and n in attached):
                 with self.lock:
-                    self.posted[n] = (a, "")
+                    self.posted[n] = [a, ""]
                 lines = [x.strip() for x in str(previews.get(n) or "").splitlines() if x.strip()]
                 title = f"{n} needs you" if a == "waiting" else f"{n} finished"
                 args = ["notify", "--json", "--title", title, "--body", (lines[-1] if lines else "")[:160]]
@@ -448,21 +507,43 @@ class Notifier:
                     args += ["--surface", surface_of[n]]
                 threading.Thread(target=self._post, args=(n, a, args), daemon=True).start()
         self.seen = dict(agents)
+        if stale:
+            self.save()
+
+    def _withdraw(self, ids):
+        for nid in ids:
+            if nid:
+                cmux_bg("dismiss-notification", "--id", nid)
 
     def _post(self, name, state, args):
         r = cmux(*args, timeout=5)
         nid = ""
         try:
             out = json.loads(r.stdout) if r and r.returncode == 0 else {}
-            nid = str(out.get("id") or out.get("notification_id") or (out.get("notification") or {}).get("id") or "")
+            nid = str(out.get("id") or "")
         except (ValueError, AttributeError):
             pass
         with self.lock:
-            if self.posted.get(name) == (state, ""):
-                self.posted[name] = (state, nid)
-                return
-        if nid:  # withdrawn while we were posting it
+            mine = self.posted.get(name) == [state, ""]
+            if mine:
+                self.posted[name] = [state, nid]
+        if mine:
+            self.save()
+        elif nid:  # withdrawn while we were posting it
             cmux("dismiss-notification", "--id", nid, timeout=5)
+
+
+def attached_names(tree_data):
+    out, stack = set(), [tree_data or {}]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            if isinstance(o.get("name"), str) and o.get("attached") is True:
+                out.add(o["name"])
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    return out
 
 
 # --------------------------------------------------------------- layout ---
@@ -762,10 +843,10 @@ def add_tab(host, tab, leaf, name):
                     if surface in (p.get("surface_ids") or [])), None)
     if not pane_id:
         return None
-    for l in leaves(st["tree"]):  # a session shows in one pane per view
-        if st["sessions"].get(l) == name:
-            st["sessions"][l] = ""
-            kick(host, tab, [l])
+    taken = [l for l in leaves(st["tree"]) if st["sessions"].get(l) == name]
+    for l in taken:  # a session shows in one pane per view
+        st["sessions"][l] = ""
+    kick(host, tab, taken)
     new = new_leaf(st)
     st["tree"] = replace_leaf(st["tree"], leaf, pane_node(ids + [new]))
     st["sessions"][new] = name
@@ -778,7 +859,11 @@ def add_tab(host, tab, leaf, name):
         st = load_state(host, tab)
         st["tree"] = remove_leaf(st["tree"], new) or st["tree"]
         st["sessions"].pop(new, None)
+        for l in taken:  # put the session back where it was
+            if l in leaves(st["tree"]) and not st["sessions"].get(l):
+                st["sessions"][l] = name
         save_state(host, tab, st)
+        kick(host, tab, taken)
         return None
     (rt / f"{new}.surface").write_text(res["surface_id"])
     return new
@@ -800,7 +885,7 @@ def auto_place(host, tab, name):
     empty = [l for l in order if not st["sessions"].get(l)]
     if empty:
         target = st["active"] if st["active"] in empty else empty[0]
-    elif len(order) < AUTO_SPLIT_LIMIT:
+    elif len(panes(st["tree"])) < AUTO_SPLIT_LIMIT:
         frames = pane_frames(host, tab)
         if frames:
             big = max(frames, key=lambda l: frames[l][0] * frames[l][1])
@@ -897,7 +982,8 @@ def reconcile(host, tab):
         st["tree"] = live
     focused = next((p for p in panes.values() if p.get("focused")), None)
     if focused:
-        leaf = next((by_surface[x] for x in focused.get("surface_ids") or [] if x in by_surface), None)
+        sids = [focused.get("selected_surface_id")] + list(focused.get("surface_ids") or [])
+        leaf = next((by_surface[x] for x in sids if x in by_surface), None)
         if leaf and leaf != st["active"]:
             st["active"] = leaf
             touch_mru(st, leaf)
@@ -955,6 +1041,23 @@ def delete_view(host, tab, name):
         st = switch_view(host, tab, other)
     st["views"] = [v for v in st["views"] if v["name"] != name]
     save_state(host, tab, st)
+
+
+def rename_view(host, tab, old, new):
+    """Rename view `old`; False when the new name is empty, too long or taken."""
+    new = "".join(c for c in str(new or "") if c.isprintable() and not 0xD800 <= ord(c) <= 0xDFFF)
+    new = " ".join(new.split())[:40]
+    st = load_state(host, tab)
+    names = [v["name"] for v in st["views"]]
+    if not new or old not in names or (new != old and new in names):
+        return False
+    for v in st["views"]:
+        if v["name"] == old:
+            v["name"] = new
+    if st["view"] == old:
+        st["view"] = new
+    save_state(host, tab, st)
+    return True
 
 
 def cmd_put(a):
@@ -1872,7 +1975,8 @@ def cmd_feeder(a):
         tree_data = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
-    notifier = Notifier()
+    notifier = Notifier(rt / "notified.json", rt.parent / "notify.lock")
+    live_tree = False  # tree_data is the cached tree.json until the first live message
 
     def handle_drop(req):
         """A session dropped on a pane: center opens it as a new tab there, an edge splits it."""
@@ -1978,6 +2082,13 @@ def cmd_feeder(a):
             switch_view(host, tab, "", create=True)
         elif verb == "delview" and arg:
             delete_view(host, tab, arg)
+        elif verb == "renameview" and arg:  # renameview:<json {from, to}> (names may hold ":")
+            try:
+                req = json.loads(arg)
+            except ValueError:
+                req = None
+            if isinstance(req, dict) and isinstance(req.get("from"), str) and isinstance(req.get("to"), str):
+                rename_view(host, tab, req["from"], req["to"])
         elif verb == "move":
             try:
                 req = json.loads(arg)
@@ -2003,6 +2114,7 @@ def cmd_feeder(a):
         while True:
             try:
                 tree_data = tree.q.get_nowait()
+                live_tree = True
             except queue.Empty:
                 break
         while True:
@@ -2043,11 +2155,11 @@ def cmd_feeder(a):
             if keep != dis:
                 st["dismissed"] = keep
                 save_state(host, tab, st)
-        if tree_data and tree.online():
+        if tree_data and live_tree and tree.online():
             surface_of = {st["sessions"][l]: leaf_surface(rt, l) for l in leaves(st["tree"]) if st["sessions"].get(l)}
             ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
             notifier.update(tree_data.get("agents") or {}, st.get("dismissed") or {},
-                            tree_data.get("previews") or {}, ws, surface_of)
+                            tree_data.get("previews") or {}, attached_names(tree_data.get("tree")), ws, surface_of)
         now = (tree_data or {}).get("now", int(time.time()))
         tabs = tree_feed(tree_data, st, now)
         if regroup_state.get("running") and (tree_data or {}).get("hot_at", 0) > regroup_state.get("sent", 0):
