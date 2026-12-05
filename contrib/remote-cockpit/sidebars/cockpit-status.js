@@ -60,7 +60,25 @@ sidebar(() =>
       Image("timer").font(10).secondary(),
       meter(() => st().blockFrac),
       Text(() => st().blockCost ?? "–").font(11).monospaced().weight("semibold"),
-      Text(() => (st().blockRate ? `${st().blockRate} · resets ${st().blockLeft}` : "")).font(11).secondary(),
+      Text(() => st().blockRate ?? "").font(11).secondary(),
+    ]).fixedSize(),
+    sep(),
+    // Foundry p6 GPU nodes: mine, free, total.
+    HStack({ spacing: 5 }, [
+      Image("square.stack.3d.up").font(10).secondary(),
+      meter(() => st().gpuFrac),
+      Text(() => st().gpuText ?? "–").font(11).monospaced(),
+    ])
+      .fixedSize()
+      .help(() => st().gpuDetail ?? "Foundry GPU nodes"),
+    sep(),
+    // Time left on dev02's Midway session (mwinit), like Claude Code's status line.
+    HStack({ spacing: 4 }, [
+      Text("Midway:").font(11).secondary(),
+      Text(() => st().midway ?? "–")
+        .font(11)
+        .monospaced()
+        .color(() => (st().midwayLow ? "orange" : "green")),
     ]).fixedSize(),
     Spacer(),
     HStack({ spacing: 6 }, [
