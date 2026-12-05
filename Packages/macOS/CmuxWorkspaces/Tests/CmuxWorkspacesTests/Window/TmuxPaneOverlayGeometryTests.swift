@@ -151,6 +151,25 @@ struct TmuxPaneOverlayGeometryTests {
         )
         #expect(!TmuxPaneOverlayGeometry.hasRenderableGeometry(tinyPanes))
     }
+    @Test("the active pane frame keeps the tab strip")
+    func windowPaneFrameKeepsTabStrip() {
+        let paneId = UUID()
+        let snap = snapshot(
+            container: PixelRect(x: 5, y: 7, width: 300, height: 400),
+            panes: [(paneId, PixelRect(x: 50, y: 100, width: 120, height: 240))]
+        )
+        let geometry = TmuxPaneOverlayGeometry(topChromeHeight: 28)
+        #expect(geometry.windowPaneFrameRect(layoutSnapshot: snap, paneId: PaneID(id: paneId))
+            == CGRect(x: 50, y: 93, width: 120, height: 240))
+        #expect(geometry.windowPaneFrameRect(layoutSnapshot: snap, paneId: PaneID(id: UUID())) == nil)
+    }
+
+    @Test("the zoomed container frame keeps the tab strip")
+    func zoomedWindowFrameKeepsTabStrip() {
+        let snap = snapshot(container: PixelRect(x: 5, y: 7, width: 300, height: 400), panes: [])
+        let geometry = TmuxPaneOverlayGeometry(topChromeHeight: 28)
+        #expect(geometry.zoomedWindowFrameRect(layoutSnapshot: snap) == CGRect(x: 5, y: 0, width: 300, height: 400))
+    }
 }
 
 @Suite("TmuxPaneLayoutReport")
@@ -181,4 +200,5 @@ struct TmuxPaneLayoutReportTests {
         let zeroPane = TmuxPaneLayoutPane(paneId: "a", left: 0, top: 0, width: 0, height: 5, isActive: true)
         #expect(zeroPane.overlayRect(surfaceFrame: .zero, cellSize: CGSize(width: 8, height: 16)) == nil)
     }
+
 }
