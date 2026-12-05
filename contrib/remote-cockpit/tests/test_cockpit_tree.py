@@ -307,7 +307,7 @@ class TreeTabs(Base):
         now = 1_000_000
         tree = {"children": {"eval": {"children": {}, "sessions": [s("a", now - 10), s("b", now - 20)]}},
                 "sessions": [s("c", now - 5)]}
-        hot = {"children": {"d8 重启": {"children": {}, "sessions": [s("b", now - 20)]},
+        hot = {"children": {"d8 restart": {"children": {}, "sessions": [s("b", now - 20)]},
                             self.ck.UNGROUPED: {"children": {}, "sessions": [s("c", now - 5)]}}, "sessions": []}
         data = {"tree": tree, "hot": hot, "opened": {"b": now - 100, "c": now - 50}, "agents": {"a": "waiting"}}
         st = self.ck.load_state("h", "t")
@@ -317,7 +317,7 @@ class TreeTabs(Base):
         self.assertEqual(sess(tabs["all"]), ["a", "b", "c"])
         self.assertEqual(sess(tabs["hot"]), ["b", "c"])
         folders = [r["name"] for r in tabs["hot"] if r["kind"] == "folder" and not r.get("pinned")]
-        self.assertEqual(folders, ["d8 重启", "未分类"])
+        self.assertEqual(folders, ["d8 restart", "Unsorted"])
         # Needs you is on top of every tab; hot folder paths don't collide with the folder tree's.
         for rows in tabs.values():
             self.assertEqual(rows[0]["name"], "Needs you")
@@ -464,3 +464,26 @@ class FeedSize(Base):
     def test_ages_step_by_five_minutes(self):
         self.assertEqual([self.ck.age(s) for s in (0, 299, 300, 599, 3599, 3600, 90000)],
                          ["now", "now", "5m", "5m", "55m", "1h", "1d"])
+
+
+class Appearance(Base):
+    def test_text_size_is_saved_and_fed(self):
+        self.write_state({"layout": "single", "slots": ["a"]})
+        st = self.ck.load_state("h", "t")
+        st["fontScale"] = 1.3
+        self.ck.save_state("h", "t", st)
+        self.assertEqual(self.ck.load_state("h", "t")["fontScale"], 1.3)
+        self.assertIn(1.3, self.ck.FONT_SCALES)
+
+    def test_theme_copies_the_release_config_before_writing_its_own(self):
+        root = Path(self.tmp.name) / "support"
+        (root / "com.cmuxterm.app").mkdir(parents=True)
+        (root / "com.cmuxterm.app" / "config.ghostty").write_text("keybind = shift+enter=text:\\x1b\\r\n")
+        self.ck.APP_SUPPORT = root
+        calls = []
+        self.ck.cmux = lambda *a, timeout=10, check=False: (calls.append(a), type("R", (), {"returncode": 0})())[1]
+        self.assertTrue(self.ck.set_theme("com.example.dev", "nord"))
+        self.assertIn("shift+enter", (root / "com.example.dev" / "config.ghostty").read_text())
+        self.assertEqual(calls, [("themes", "set", "--light", "Nord Light", "--dark", "Nord")])
+        self.ck.set_theme("com.cmuxterm.app", "default")  # the release app never gets a copy of itself
+        self.assertEqual(calls[-1], ("themes", "clear"))

@@ -6,6 +6,38 @@
 // Install: cmux-cockpit up copies this file to ~/.config/cmux/sidebars/.
 
 const feed = () => (data.feeds() ?? {}).cockpit;
+// Text size: a scale the feeder saves (fontScale), shown at once on change.
+const [scaleLocal, setScaleLocal] = signal(null);
+const scale = () => {
+  const real = feed()?.fontScale ?? 1;
+  if (scaleLocal() !== null && scaleLocal() === real) setScaleLocal(null);
+  return scaleLocal() ?? real;
+};
+const fs = (n) => () => Math.round(n * scale());
+const SIZES = [["Small", 1], ["Medium", 1.15], ["Large", 1.3], ["Extra large", 1.5]];
+const THEMES = [
+  ["Default", ""], ["Catppuccin", "catppuccin"], ["GitHub", "github"], ["Rosé Pine", "rosepine"],
+  ["Gruvbox", "gruvbox"], ["Nord", "nord"], ["Solarized", "solarized"], ["Everforest", "everforest"],
+];
+function setScale(v) {
+  setScaleLocal(v);
+  send(`fontscale:${v}`);
+}
+function appearanceMenu() {
+  const mark = (on) => (on ? "✓ " : "   ");
+  return [
+    Menu("Text size", SIZES.map(([label, v]) =>
+      Button(() => `${mark(Math.abs(scale() - v) < 0.01)}${label}`, () => setScale(v)))),
+    Menu("Appearance", [["System", "system"], ["Light", "light"], ["Dark", "dark"]].map(([label, v]) =>
+      Button(() => `${mark((feed()?.appearance ?? "system") === v)}${label}`, () => send(`appearance:${v}`)))),
+    Menu("Theme (light / dark pair)", THEMES.map(([label, v]) =>
+      Button(() => `${mark((feed()?.theme ?? "") === v)}${label}`, () => send(`theme:${v || "default"}`)))),
+  ];
+}
+function nextScale() {
+  const i = SIZES.findIndex(([, v]) => Math.abs(scale() - v) < 0.01);
+  setScale(SIZES[(i + 1) % SIZES.length][1]);
+}
 // One field of the feed that only notifies when its content changes: the feeder
 // pushes the whole feed every few seconds (CPU, ages, previews), and without
 // this every push re-rendered every row, which made taps feel laggy.
@@ -39,12 +71,12 @@ function setAllFolders(open) {
 // confirms it (a pending move is dropped once the feed agrees).
 const [pendingMoves, setPendingMoves] = signal({}); // session name -> folder path
 const PINNED = "\u2605"; // the "Needs you" folder: always open, not a drop target
-const RECENT = "\u25f7"; // "最新": sessions opened today; always open, not a drop target
+const RECENT = "\u25f7"; // "Recent": sessions opened in the last 24h; always open, not a drop target
 const AGENT_GLYPH = { working: "\u25D0", waiting: "\u25C6", done: "\u2713" };
 const AGENT_COLOR = { working: "#5A8DEE", waiting: "orange", done: "green" };
 const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
-// Tree tabs: 最新 (by time), 热区 (last 48h by topic, grouped by the tls
-// agent), 全部 (the tmux-groups.conf folders). Switching is local and instant.
+// Tree tabs: Recent (by time), Hot (last 48h by topic, grouped by the tls
+// agent), All (the tmux-groups.conf folders). Switching is local and instant.
 const [tabLocal, setTabLocal] = signal(null);
 const treeTab = () => tabLocal() ?? feed()?.treeView ?? "all";
 const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
@@ -97,7 +129,7 @@ const visibleRows = computed(() => {
 
 function search() {
   return HStack({ spacing: 4 }, [
-    Image("magnifyingglass").font(10).secondary(),
+    Image("magnifyingglass").font(fs(10)).secondary(),
     TextField(() => query(), {
       placeholder: "Find session (Return opens the first)",
       autofocus: false,
@@ -108,7 +140,7 @@ function search() {
         setQuery("");
       },
       onCancel: () => setQuery(""),
-    }).font(12),
+    }).font(fs(12)),
   ]).paddingHorizontal(8).paddingVertical(2);
 }
 function onTreeMove(id, index) {
@@ -147,7 +179,7 @@ function targetSlot(i, surface) {
 function startButton() {
   return HStack({ spacing: 6 }, [
     Image("play.circle.fill").color("accent"),
-    Text(() => (feed() ? "" : "Start cockpit (cockpit up)")).font("caption").lineLimit(1),
+    Text(() => (feed() ? "" : "Start cockpit (cockpit up)")).font(fs(11)).lineLimit(1),
     Spacer(),
   ])
     .opacity(() => (feed() ? 0 : 1))
@@ -161,7 +193,7 @@ function startButton() {
 
 function header() {
   return HStack({ spacing: 6 }, [
-    Text(() => feed()?.host ?? "cockpit").font("headline").lineLimit(1),
+    Text(() => feed()?.host ?? "cockpit").font(fs(14)).lineLimit(1),
     Text(() => {
       const f = feed();
       if (!f) return "";
@@ -170,14 +202,18 @@ function header() {
       const rc = f.reconnects ? ` · ↻${f.reconnects}` : "";
       return `● ${f.n}${lat}${rc}`;
     })
-      .font("caption")
+      .font(fs(11))
       .color(() => (feed()?.online ? "green" : "orange")),
     Spacer(),
-    Image("arrow.clockwise").font(11).secondary().cursor("pointer")
+    Image("textformat.size").font(fs(11)).secondary().cursor("pointer")
+      .help("Click: next text size · Right-click: text size, light/dark, theme")
+      .onTap(nextScale)
+      .contextMenu(appearanceMenu()),
+    Image("arrow.clockwise").font(fs(11)).secondary().cursor("pointer")
       .help("Refresh: reload the session tree now and re-sync the panes")
       .onTap(() => send("refresh")),
     Text(() => (feed() ? feed().sketch : ""))
-      .font("caption")
+      .font(fs(11))
       .monospaced()
       .secondary()
       .fixedSize()
@@ -204,11 +240,11 @@ function slots() {
   return ForEach({ items: () => feedSlots() ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
     HStack({ spacing: 6 }, [
       Text(() => `${s().i + 1}`)
-        .font("caption")
+        .font(fs(11))
         .monospaced()
         .bold()
         .color(() => (activeSlot() === s().leaf ? "accent" : "secondary")),
-      Text(() => s().name || "—").font("caption").lineLimit(1),
+      Text(() => s().name || "—").font(fs(11)).lineLimit(1),
       Spacer(),
     ])
       .paddingHorizontal(8)
@@ -249,7 +285,7 @@ function treeRowBody(r) {
       }
       return `${indent}  ${row.name}`;
     })
-      .font(12)
+      .font(fs(12))
       .monospaced()
       .lineLimit(1)
       .weight(() => (r().kind === "folder" ? "semibold" : "regular"))
@@ -268,7 +304,7 @@ function treeRowBody(r) {
       if (row.kind === "folder") return row.waiting ? `\u25C6${row.waiting}` : row.working ? `\u25D0${row.working}` : "";
       return AGENT_GLYPH[row.agent] ?? "";
     })
-      .font(11)
+      .font(fs(11))
       .fixedSize()
       .layoutPriority(2)
       .color(() => {
@@ -277,7 +313,7 @@ function treeRowBody(r) {
         return AGENT_COLOR[row.agent] ?? "secondary";
       }),
     Text(() => ((r().anc ?? [])[0] === PINNED || r().path === PINNED ? "\u2715" : ""))
-      .font(10)
+      .font(fs(10))
       .secondary()
       .fixedSize()
       .padding(2)
@@ -291,7 +327,7 @@ function treeRowBody(r) {
       if (row.kind === "more") return "";
       return `${row.slot ? "[" + row.slot + "]" : ""}${row.attached ? "●" : " "}${row.age}`;
     })
-      .font(11)
+      .font(fs(11))
       .monospaced()
       .fixedSize()
       .layoutPriority(2)
@@ -373,7 +409,7 @@ function viewEditor(v) {
       placeholder: "View name",
       onSubmit: (t) => renameView(v().name, typeof t === "string" ? t : t?.text ?? ""),
       onCancel: () => setEditingView(null),
-    }).font(12),
+    }).font(fs(12)),
   ])
     .paddingHorizontal(8)
     .paddingVertical(2);
@@ -382,10 +418,10 @@ function viewRow(v) {
   const isCurrent = () => currentView() === v().name;
   return HStack({ spacing: 6 }, [
     Circle({ size: 6 }).fill(() => (isCurrent() ? "accent" : "#8886")),
-    Text(() => v().shown).font(12).weight(() => (isCurrent() ? "semibold" : "regular")).lineLimit(1).fixedSize(),
-    Text(() => v().sessions).font(11).secondary().lineLimit(1),
+    Text(() => v().shown).font(fs(12)).weight(() => (isCurrent() ? "semibold" : "regular")).lineLimit(1).fixedSize(),
+    Text(() => v().sessions).font(fs(11)).secondary().lineLimit(1),
     Spacer(),
-    Text(() => v().sketch).font(10).monospaced().secondary().fixedSize(),
+    Text(() => v().sketch).font(fs(10)).monospaced().secondary().fixedSize(),
   ])
     .paddingHorizontal(8)
     .paddingVertical(2)
@@ -407,9 +443,9 @@ function viewRow(v) {
 function views() {
   return VStack({ spacing: 1 }, [
     HStack({ spacing: 4 }, [
-      Text("VIEWS").font(10).weight("semibold").secondary(),
+      Text("VIEWS").font(fs(10)).weight("semibold").secondary(),
       Spacer(),
-      Image("plus").font(11).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
+      Image("plus").font(fs(11)).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
     ]).paddingHorizontal(8),
     ForEach({ items: () => viewItems(), key: (v) => v.key }, (v) => (v().editing ? viewEditor(v) : viewRow(v))),
   ]);
@@ -418,7 +454,7 @@ function views() {
 function tabs() {
   const tab = (id, label, hint) =>
     Text(label)
-      .font(11)
+      .font(fs(11))
       .weight(() => (treeTab() === id ? "semibold" : "regular"))
       .color(() => (treeTab() === id ? "accent" : "secondary"))
       .paddingHorizontal(8)
@@ -432,12 +468,12 @@ function tabs() {
         send(`treeview:${id}`);
       });
   return HStack({ spacing: 2 }, [
-    tab("recent", "最新", "Sessions you opened in the last 24h, most recent first"),
-    tab("hot", "热区", "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)"),
-    tab("all", "全部", "All folders (tmux-groups.conf)"),
+    tab("recent", "Recent", "Sessions you opened in the last 24h, most recent first"),
+    tab("hot", "Hot", "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)"),
+    tab("all", "All", "All folders (tmux-groups.conf)"),
     Spacer(),
-    Image("sparkles.rectangle.stack").font(11).secondary().cursor("pointer")
-      .help(() => feed()?.regroup || "Regroup 热区: ask the tls agent to group the last 48h by topic")
+    Image("sparkles.rectangle.stack").font(fs(11)).secondary().cursor("pointer")
+      .help(() => feed()?.regroup || "Regroup Hot: ask the tls agent to group the last 48h by topic")
       .onTap(() => {
         setTabLocal("hot");
         send("treeview:hot");
