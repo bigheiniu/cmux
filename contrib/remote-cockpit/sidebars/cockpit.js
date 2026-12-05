@@ -227,7 +227,7 @@ function slots() {
   );
 }
 
-// Session rows can be dragged onto a pane (center replaces, edges split) on
+// Session rows can be dragged onto a pane (center adds a tab, edges split) on
 // cmux builds whose sidebar runtime has .dragPayload.
 const draggable = (h, payload) => (typeof h.dragPayload === "function" ? h.dragPayload(payload) : h);
 

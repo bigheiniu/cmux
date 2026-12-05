@@ -557,7 +557,12 @@ final class WorkspaceContentViewVisibilityTests {
         }
 
         #expect(minimalControls == [.upgrade])
-        #expect(standardControls == SidebarFooterControl.allCases)
+        #expect(standardControls == SidebarFooterControl.allCases.filter {
+            !SidebarFooterPresentationPolicy.hiddenControls.contains($0)
+        })
+        #expect(!standardControls.contains(.account))
+        #expect(!standardControls.contains(.help))
+        #expect(!standardControls.contains(.cloud))
     }
 
     @Test

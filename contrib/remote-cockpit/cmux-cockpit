@@ -83,14 +83,28 @@ def runtime_dir(host, tab):
 
 
 # A view's panes are a binary tree: {"leaf": id} or
-# {"split": "horizontal"|"vertical", "ratio": r, "a": node, "b": node}
+# {"split": "horizontal"|"vertical", "ratio": r, "a": node, "b": node}.
+# A pane holding several tabs is {"leaf": id, "tabs": [id, ...]}; every tab is a leaf.
 # ("horizontal" = side by side, a on the left; "vertical" = a on top).
 # `sessions` maps leaf id -> tmux session name; slot processes are keyed by leaf.
 
 def leaves(node):
     if not node:
         return []
-    return [node["leaf"]] if "leaf" in node else leaves(node["a"]) + leaves(node["b"])
+    if "leaf" in node:
+        return [node["leaf"]] + list(node.get("tabs") or [])
+    return leaves(node["a"]) + leaves(node["b"])
+
+
+def pane_node(leaf_ids):
+    return {"leaf": leaf_ids[0], "tabs": leaf_ids[1:]} if len(leaf_ids) > 1 else {"leaf": leaf_ids[0]}
+
+
+def find_pane(node, leaf):
+    """The pane node holding `leaf` (as its first leaf or as a tab), or None."""
+    if "leaf" in node:
+        return node if leaf in leaves(node) else None
+    return find_pane(node["a"], leaf) or find_pane(node["b"], leaf)
 
 
 def shape(node):
@@ -115,20 +129,21 @@ def arrange(name, ids):
 
 def map_leaves(node, fn):
     if "leaf" in node:
-        return {"leaf": fn(node["leaf"])}
+        return pane_node([fn(l) for l in leaves(node)])
     return dict(node, a=map_leaves(node["a"], fn), b=map_leaves(node["b"], fn))
 
 
 def replace_leaf(node, leaf, new):
     if "leaf" in node:
-        return new if node["leaf"] == leaf else node
+        return new if leaf in leaves(node) else node
     return dict(node, a=replace_leaf(node["a"], leaf, new), b=replace_leaf(node["b"], leaf, new))
 
 
 def remove_leaf(node, leaf):
     """The tree without `leaf` (its sibling takes the parent's place), or None."""
     if "leaf" in node:
-        return None if node["leaf"] == leaf else node
+        rest = [l for l in leaves(node) if l != leaf]
+        return pane_node(rest) if rest else None
     a, b = remove_leaf(node["a"], leaf), remove_leaf(node["b"], leaf)
     if a is None or b is None:
         return a or b
@@ -161,7 +176,7 @@ def _valid_tree(node):
     if not isinstance(node, dict):
         return False
     if "leaf" in node:
-        return isinstance(node["leaf"], str)
+        return isinstance(node["leaf"], str) and all(isinstance(t, str) for t in node.get("tabs") or [])
     return node.get("split") in ("horizontal", "vertical") and _valid_tree(node.get("a")) and _valid_tree(node.get("b"))
 
 
@@ -396,6 +411,60 @@ def cmux_bg(*args):
     threading.Thread(target=cmux, args=args, kwargs={"timeout": 5}, daemon=True).start()
 
 
+class Notifier:
+    """Needs-you as cmux notifications: a banner (and the bell's list) when a
+    session starts waiting on a prompt or finishes; withdrawn once it moves on,
+    is ignored with ✕, or nobody needs it any more. States present when the
+    feeder starts are taken as already seen, so a restart does not re-notify."""
+
+    WANT = ("waiting", "done")
+
+    def __init__(self):
+        self.seen = None   # {name: state} at the last update
+        self.posted = {}   # {name: (state, notification id or "")}
+        self.lock = threading.Lock()
+
+    def update(self, agents, dismissed, previews, workspace, surface_of):
+        want = {n: a for n, a in agents.items() if a in self.WANT and dismissed.get(n) != a}
+        if self.seen is None:
+            self.seen = dict(agents)
+            return
+        with self.lock:
+            stale = [n for n, (a, _) in self.posted.items() if want.get(n) != a]
+            gone = [self.posted.pop(n)[1] for n in stale]
+        for nid in gone:
+            if nid:
+                cmux_bg("dismiss-notification", "--id", nid)
+        for n, a in want.items():
+            if self.seen.get(n) != a and n not in self.posted:
+                with self.lock:
+                    self.posted[n] = (a, "")
+                lines = [x.strip() for x in str(previews.get(n) or "").splitlines() if x.strip()]
+                title = f"{n} needs you" if a == "waiting" else f"{n} finished"
+                args = ["notify", "--json", "--title", title, "--body", (lines[-1] if lines else "")[:160]]
+                if workspace:
+                    args += ["--workspace", workspace]
+                if surface_of.get(n):
+                    args += ["--surface", surface_of[n]]
+                threading.Thread(target=self._post, args=(n, a, args), daemon=True).start()
+        self.seen = dict(agents)
+
+    def _post(self, name, state, args):
+        r = cmux(*args, timeout=5)
+        nid = ""
+        try:
+            out = json.loads(r.stdout) if r and r.returncode == 0 else {}
+            nid = str(out.get("id") or out.get("notification_id") or (out.get("notification") or {}).get("id") or "")
+        except (ValueError, AttributeError):
+            pass
+        with self.lock:
+            if self.posted.get(name) == (state, ""):
+                self.posted[name] = (state, nid)
+                return
+        if nid:  # withdrawn while we were posting it
+            cmux("dismiss-notification", "--id", nid, timeout=5)
+
+
 # --------------------------------------------------------------- layout ---
 
 def pane_cmd(host, tab, *args):
@@ -417,7 +486,9 @@ def pane_title(st, leaf):
 def build_layout(host, tab, st, native=False):
     def emit(node):
         if "leaf" in node:
-            return pane(pane_title(st, node["leaf"]), pane_cmd(host, tab, "slot", node["leaf"]))
+            return {"pane": {"surfaces": [
+                {"type": "terminal", "name": pane_title(st, l), "command": pane_cmd(host, tab, "slot", l)}
+                for l in leaves(node)]}}
         r = min(0.9, max(0.1, float(node.get("ratio", 0.5))))
         return split(node["split"], r, emit(node["a"]), emit(node["b"]))
     right = emit(st["tree"])
@@ -650,7 +721,8 @@ def split_leaf(host, tab, leaf, direction, name):
                 kick(host, tab, [l])
     new = new_leaf(st)
     orient, first = DIRS[direction]
-    a, b = ({"leaf": new}, {"leaf": leaf}) if first else ({"leaf": leaf}, {"leaf": new})
+    here = find_pane(st["tree"], leaf)
+    a, b = ({"leaf": new}, here) if first else (here, {"leaf": new})
     st["tree"] = replace_leaf(st["tree"], leaf, tsplit(orient, a, b))
     if name:
         st["sessions"][new] = name
@@ -662,6 +734,50 @@ def split_leaf(host, tab, leaf, direction, name):
     if not res or not res.get("surface_id"):
         st = load_state(host, tab)
         st["tree"] = remove_leaf(st["tree"], new) or st["tree"]
+        save_state(host, tab, st)
+        return None
+    (rt / f"{new}.surface").write_text(res["surface_id"])
+    return new
+
+
+def add_tab(host, tab, leaf, name):
+    """Open `name` as a new tab in the pane holding `leaf` (an empty pane just takes it)."""
+    rt = runtime_dir(host, tab)
+    st = load_state(host, tab)
+    here = find_pane(st["tree"], leaf)
+    if not here or not name:
+        return None
+    ids = leaves(here)
+    shown = next((l for l in ids if st["sessions"].get(l) == name), None)
+    if shown:
+        return shown
+    empty = next((l for l in ids if not st["sessions"].get(l)), None)
+    if empty:
+        assign(host, tab, empty, name)
+        return empty
+    surface = leaf_surface(rt, leaf)
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    res = cmux_rpc_json("pane.list", {"workspace_id": ws}) if ws and surface else None
+    pane_id = next((p.get("id") for p in (res or {}).get("panes") or []
+                    if surface in (p.get("surface_ids") or [])), None)
+    if not pane_id:
+        return None
+    for l in leaves(st["tree"]):  # a session shows in one pane per view
+        if st["sessions"].get(l) == name:
+            st["sessions"][l] = ""
+            kick(host, tab, [l])
+    new = new_leaf(st)
+    st["tree"] = replace_leaf(st["tree"], leaf, pane_node(ids + [new]))
+    st["sessions"][new] = name
+    st["active"] = new
+    touch_mru(st, new)
+    save_state(host, tab, st)
+    res = cmux_rpc_json("surface.create", {"workspace_id": ws, "pane_id": pane_id, "type": "terminal", "focus": True,
+                                           "initial_command": pane_cmd(host, tab, "slot", new)}, timeout=10)
+    if not res or not res.get("surface_id"):
+        st = load_state(host, tab)
+        st["tree"] = remove_leaf(st["tree"], new) or st["tree"]
+        st["sessions"].pop(new, None)
         save_state(host, tab, st)
         return None
     (rt / f"{new}.surface").write_text(res["surface_id"])
@@ -739,9 +855,8 @@ def reconcile(host, tab):
     def conv(node):
         if "pane" in node:
             p = panes.get(node["pane"].get("id")) or {}
-            sids = [p.get("selected_surface_id")] + list(p.get("surface_ids") or [])
-            leaf = next((by_surface[x] for x in sids if x in by_surface), None)
-            return {"leaf": leaf} if leaf else None
+            ids = [by_surface[x] for x in p.get("surface_ids") or [] if x in by_surface]
+            return pane_node(ids) if ids else None
         kids = node.get("children") or []
         if len(kids) != 2:
             return None
@@ -1757,9 +1872,10 @@ def cmd_feeder(a):
         tree_data = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
+    notifier = Notifier()
 
     def handle_drop(req):
-        """A session dropped on a pane: center replaces it, an edge splits it."""
+        """A session dropped on a pane: center opens it as a new tab there, an edge splits it."""
         name = req.get("session") if isinstance(req.get("session"), str) else ""
         st = load_state(host, tab)
         leaf = req.get("leaf")
@@ -1773,12 +1889,13 @@ def cmd_feeder(a):
         if direction:
             split_leaf(host, tab, leaf, direction, name)
         else:
-            assign(host, tab, leaf, name)
-            st = load_state(host, tab)
-            st["active"] = leaf
-            touch_mru(st, leaf)
-            save_state(host, tab, st)
-            focus_leaf(host, tab, leaf)
+            placed = add_tab(host, tab, leaf, name)
+            if placed:
+                st = load_state(host, tab)
+                st["active"] = placed
+                touch_mru(st, placed)
+                save_state(host, tab, st)
+                focus_leaf(host, tab, placed)
 
     def handle(action):
         verb, _, arg = action.partition(":")
@@ -1926,6 +2043,11 @@ def cmd_feeder(a):
             if keep != dis:
                 st["dismissed"] = keep
                 save_state(host, tab, st)
+        if tree_data and tree.online():
+            surface_of = {st["sessions"][l]: leaf_surface(rt, l) for l in leaves(st["tree"]) if st["sessions"].get(l)}
+            ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+            notifier.update(tree_data.get("agents") or {}, st.get("dismissed") or {},
+                            tree_data.get("previews") or {}, ws, surface_of)
         now = (tree_data or {}).get("now", int(time.time()))
         tabs = tree_feed(tree_data, st, now)
         if regroup_state.get("running") and (tree_data or {}).get("hot_at", 0) > regroup_state.get("sent", 0):

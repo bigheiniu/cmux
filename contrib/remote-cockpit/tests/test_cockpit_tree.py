@@ -37,10 +37,12 @@ class Base(unittest.TestCase):
         def rpc_json(method, params, timeout=5):
             self.rpc.append((method, params))
             if method == "pane.list":
-                return {"panes": [{"pixel_frame": {"width": w, "height": h}, "surface_ids": [f"S-{l}"]}
+                return {"panes": [{"id": f"P-{l}", "pixel_frame": {"width": w, "height": h}, "surface_ids": [f"S-{l}"]}
                                   for l, (w, h) in self.frames.items()]}
             if method == "surface.split":
                 return {"surface_id": "S-new", "pane_id": "P-new"} if self.split_ok else None
+            if method == "surface.create":
+                return {"surface_id": "S-tab", "pane_id": params.get("pane_id")}
             return None
         self.ck.cmux_rpc_json = rpc_json
         self.rt = self.ck.runtime_dir("h", "t")
@@ -166,6 +168,36 @@ class AutoPlace(Base):
         self.assertEqual(self.ck.slot_names(self.ck.load_state("h", "t")), ["a", "z", "c", "d"])
 
 
+class DropTab(Base):
+    def test_center_drop_adds_a_tab_and_keeps_the_old_session(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        self.frames = {l1: (800, 800), l2: (800, 800)}
+        new = self.ck.add_tab("h", "t", l1, "c")
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["tree"], self.ck.tsplit("horizontal", {"leaf": l1, "tabs": [new]}, {"leaf": l2}))
+        self.assertEqual([st["sessions"].get(l) for l in (l1, l2, new)], ["a", "b", "c"])
+        create = next(c for m, c in self.rpc if m == "surface.create")
+        self.assertEqual(create["pane_id"], f"P-{l1}")
+        self.assertIn(f"slot {new}", create["initial_command"])
+        self.assertEqual(self.kicked, [])
+        # the layout puts both tabs in one pane; closing the tab collapses it back
+        right = self.ck.build_layout("h", "t", st, native=True)
+        self.assertEqual(len(right["children"][0]["pane"]["surfaces"]), 2)
+        self.assertEqual(self.ck.remove_leaf(st["tree"], l1),
+                         self.ck.tsplit("horizontal", {"leaf": new}, {"leaf": l2}))
+
+    def test_center_drop_of_a_session_already_in_that_pane_does_nothing(self):
+        self.write_state({"layout": "single", "slots": ["a"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        (l1,) = self.ck.leaves(st["tree"])
+        self.assertEqual(self.ck.add_tab("h", "t", l1, "a"), l1)
+        self.assertFalse(any(m == "surface.create" for m, _ in self.rpc))
+
+
 class Reconcile(Base):
     def tree_reply(self, layout, panes):
         return {"windows": [{"workspaces": [{"id": "WS", "layout": layout, "panes": panes}]}]}
@@ -185,6 +217,19 @@ class Reconcile(Base):
         self.assertEqual(st["tree"], self.ck.tsplit("horizontal", {"leaf": l1}, {"leaf": l3}, 0.3))
         self.assertEqual(self.ck.slot_names(st), ["a", "c"])
         self.assertEqual(st["active"], l3)
+
+    def test_a_pane_with_two_tabs_stays_one_pane(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        layout = {"pane": {"id": "P1"}}
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}", f"S-{l2}"], "selected_surface_id": f"S-{l2}", "focused": True}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.assertTrue(self.ck.reconcile("h", "t"))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["tree"], {"leaf": l1, "tabs": [l2]})
+        self.assertEqual(self.ck.slot_names(st), ["a", "b"])
 
     def test_a_pane_split_a_moment_ago_survives_a_stale_tree(self):
         # The split's pane.focused event can trigger a reconcile before

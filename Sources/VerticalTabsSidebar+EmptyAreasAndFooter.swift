@@ -78,7 +78,7 @@ struct SidebarAccountButtonPresentation: Equatable {
     }
 }
 
-enum SidebarFooterControl: CaseIterable, Equatable {
+enum SidebarFooterControl: CaseIterable, Hashable {
     case account
     case mobileConnect
     case help
@@ -90,11 +90,16 @@ enum SidebarFooterControl: CaseIterable, Equatable {
 }
 
 enum SidebarFooterPresentationPolicy {
+    /// Footer controls this build never shows: the cloud account, mobile pairing,
+    /// help menu and cloud entry points are unused here.
+    static let hiddenControls: Set<SidebarFooterControl> = [.account, .mobileConnect, .help, .cloud]
+
     static func isVisible(
         _ control: SidebarFooterControl,
         presentationMode: WorkspacePresentationModeSettings.Mode
     ) -> Bool {
-        presentationMode != .minimal || control == .upgrade
+        guard !hiddenControls.contains(control) else { return false }
+        return presentationMode != .minimal || control == .upgrade
     }
 
     static func isUpgradeVisible(
