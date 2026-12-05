@@ -32,6 +32,7 @@ import os
 import queue
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -948,7 +949,11 @@ def cmd_slot(a):
         remote = (f"tmux -u new-session -A -s {quoted}" if force_create
                   else f"tmux -u attach-session -t {quoted}")
         force_create = False
-        sys.stdout.write(RESET_TERM + f"\033[2mattaching {host}:{name} ...\033[0m\r\n")
+        # A loading card, not a command line: tmux paints over it once attached.
+        rows, cols = shutil.get_terminal_size((80, 24)).lines, shutil.get_terminal_size((80, 24)).columns
+        msg = f"\u27f3  Loading {name}  \u00b7  {host}"
+        sys.stdout.write(RESET_TERM + "\033[2J\033[?25l" + f"\033[{max(1, rows // 2)};{max(1, (cols - len(msg)) // 2)}H"
+                         + f"\033[2m{msg}\033[0m\033[?25h")
         sys.stdout.flush()
         if backoff > 2:  # reconnecting after a drop
             warm_master(host)
@@ -1751,6 +1756,7 @@ def cmd_feeder(a):
     except (OSError, ValueError):
         tree_data = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
+    dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
 
     def handle_drop(req):
         """A session dropped on a pane: center replaces it, an edge splits it."""
@@ -1892,6 +1898,20 @@ def cmd_feeder(a):
                 handle(actions.get_nowait())
             except queue.Empty:
                 break
+        # Watchdog: after cmux relaunches, its session restore brings the cockpit
+        # workspace back as plain local shells and no window.created fires, so
+        # rebuild it here once its panes have been dead for a few seconds.
+        if time.time() - last_alive_check > 3:
+            last_alive_check = time.time()
+            ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+            alive = panes_alive(rt, load_state(host, tab))
+            if alive or not ws or ws not in {u for _, u, _ in list_workspaces() or []}:
+                dead_since = 0.0
+            elif not dead_since:
+                dead_since = time.time()
+            elif time.time() - dead_since > 5 and time.time() - last_rebuild > 60:
+                last_rebuild, dead_since = time.time(), 0.0
+                spawn_rebuild(host, tab)
         if time.time() - last_reconcile > 15:  # closes/focus arrive as events; this catches divider drags
             last_reconcile = time.time()
             try:
