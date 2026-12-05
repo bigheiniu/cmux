@@ -312,6 +312,19 @@ def ssh_cmd(host, *, tty_=False, master="auto"):
     ]
 
 
+def host_shell_command(host):
+    """What a new terminal in the cockpit workspace runs: a login shell on the
+    host, reusing the cockpit's shared SSH connection."""
+    # Remote boxes rarely carry xterm-ghostty terminfo (see ssh_env).
+    return shlex.join(["env", "TERM=xterm-256color"] + ssh_cmd(host, tty_=True))
+
+
+def set_default_terminal(ws, host):
+    """Make the tab bar's new-terminal button in workspace `ws` open the host."""
+    return cmux_rpc_json("workspace.set_default_terminal_command",
+                         {"workspace_id": ws, "command": host_shell_command(host)}) is not None
+
+
 def ssh_env():
     env = dict(os.environ)
     env["TERM"] = "xterm-256color"  # remote boxes rarely carry xterm-ghostty terminfo
@@ -2255,6 +2268,9 @@ def cmd_feeder(a):
                             tree_data.get("previews") or {}, attached_names(tree_data.get("tree")), ws, surface_of)
         if time.time() - font["at"] > 2:  # follow Settings > Sidebar Font Size
             font["at"] = time.time()
+            ws_now = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+            if ws_now and ws_now != font.get("terminal_ws") and set_default_terminal(ws_now, host):
+                font["terminal_ws"] = ws_now  # a rebuilt workspace gets it again
             cfg = ghostty_config_path(bundle)
             try:
                 m = cfg.stat().st_mtime

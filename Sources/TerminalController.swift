@@ -2176,6 +2176,8 @@ class TerminalController {
             return v2Result(id: request.id, v2SidebarFeedEmit(params: request.params))
         case "sidebar.statusbar.set":
             return v2Result(id: request.id, v2SidebarStatusBarSet(params: request.params))
+        case "workspace.set_default_terminal_command":
+            return v2Result(id: request.id, v2WorkspaceSetDefaultTerminalCommand(params: request.params))
 #if DEBUG
         case "debug.sidebar.simulate_drag":
             return v2Result(id: request.id, v2DebugSidebarSimulateDrag(params: request.params))

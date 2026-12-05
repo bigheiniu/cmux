@@ -256,6 +256,8 @@ public enum ControlCommandExecutionPolicy: Sendable, Equatable {
         "sidebar.feed.clear",
         "sidebar.feed.emit",
         "sidebar.statusbar.set",
+        // One v2MainSync hop to set a workspace property.
+        "workspace.set_default_terminal_command",
         // Window screenshot capture waits for ScreenCaptureKit's async
         // compositor before falling back to AppKit. Keep that wait on the
         // socket worker so WebKit-backed panels can render on the main actor.

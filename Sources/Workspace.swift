@@ -2888,6 +2888,10 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
     /// treated as `.user` so auto-naming never overwrites a title it
     /// cannot prove it owns.
     @Published var customTitleSource: CustomTitleSource?
+    /// Command new terminals in this workspace start with when no explicit or
+    /// remote startup command applies (`workspace.set_default_terminal_command`),
+    /// e.g. `ssh devbox` for a workspace that lives on another machine. In memory only.
+    var defaultTerminalCommand: String?
     @Published var customDescription: String?
     private(set) var customDescriptionRevision: UInt64 = 0
 
@@ -9453,7 +9457,11 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         let requestedInitialCommand = initialCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitInitialCommand = (requestedInitialCommand?.isEmpty == false) ? requestedInitialCommand : nil
         let remoteTerminalStartupCommand = suppressWorkspaceRemoteStartupCommand ? nil : remoteTerminalStartupCommand()
-        let startupCommand = explicitInitialCommand ?? remoteTerminalStartupCommand
+        let startupCommand = Self.newTerminalStartupCommand(
+            explicit: explicitInitialCommand,
+            remote: remoteTerminalStartupCommand,
+            workspaceDefault: suppressWorkspaceRemoteStartupCommand ? nil : defaultTerminalCommand
+        )
         let remoteStartupCommandForEnvironment = explicitInitialCommand == nil ? remoteTerminalStartupCommand : nil
         let explicitRemoteInitialWorkingDirectory = RemoteTerminalWorkingDirectoryResolver.normalized(startupEnvironment[Self.remoteInitialWorkingDirectoryEnvironmentKey], preserveExact: true)
         let newPanelID = UUID()
@@ -9817,7 +9825,11 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         let requestedInitialCommand = initialCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitInitialCommand = (requestedInitialCommand?.isEmpty == false) ? requestedInitialCommand : nil
         let remoteTerminalStartupCommand = suppressWorkspaceRemoteStartupCommand ? nil : remoteTerminalStartupCommand()
-        let startupCommand = explicitInitialCommand ?? remoteTerminalStartupCommand
+        let startupCommand = Self.newTerminalStartupCommand(
+            explicit: explicitInitialCommand,
+            remote: remoteTerminalStartupCommand,
+            workspaceDefault: suppressWorkspaceRemoteStartupCommand ? nil : defaultTerminalCommand
+        )
         let remoteStartupCommandForEnvironment = explicitInitialCommand == nil ? remoteTerminalStartupCommand : nil
         let explicitRemoteInitialWorkingDirectory = RemoteTerminalWorkingDirectoryResolver.normalized(startupEnvironment[Self.remoteInitialWorkingDirectoryEnvironmentKey], preserveExact: true)
         let newPanelID = restoredSurfaceId ?? UUID()
@@ -10189,6 +10201,19 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
         return replacementPanel
+    }
+
+    /// The command a new terminal in this workspace starts with when nothing
+    /// asks for one: an explicit command wins, then the workspace's remote
+    /// startup, then ``defaultTerminalCommand``.
+    nonisolated static func newTerminalStartupCommand(
+        explicit: String?, remote: String?, workspaceDefault: String?
+    ) -> String? {
+        if let explicit { return explicit }
+        if let remote { return remote }
+        guard let command = workspaceDefault?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !command.isEmpty else { return nil }
+        return command
     }
 
     private func remoteTerminalStartupCommand() -> String? {
