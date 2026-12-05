@@ -99,25 +99,63 @@ const visibleRows = computed(() => {
   return allRows().filter((r) => (r.anc ?? []).every((a) => a === PINNED || a === RECENT || open.has(a)));
 });
 
+// Keyboard: Focus Sidebar (bind it, e.g. cmd+shift+space) lands in the search
+// field; Up/Down move the highlight over Claude's matches, then the name
+// matches; Return opens it, Tab asks Claude, Escape clears.
+const [sel, setSel] = signal(0);
+const findFeed = pick(() => feed()?.find);
+const navItems = computed(() => {
+  if (!query().trim()) return [];
+  const items = (findFeed()?.matches ?? []).map((m) => ({ key: "c:" + m.session, name: m.session }));
+  const seen = new Set(items.map((i) => i.name));
+  for (const r of matches() ?? []) {
+    if (!seen.has(r.name)) items.push({ key: "l:" + r.id, name: r.name });
+    seen.add(r.name);
+  }
+  return items;
+});
+const selectedKey = () => {
+  const items = navItems();
+  return items.length ? items[Math.min(sel(), items.length - 1)].key : null;
+};
 function search() {
   return HStack({ spacing: 4 }, [
     Image("magnifyingglass").font(fs(10)).secondary(),
     TextField(() => query(), {
-      placeholder: "Find session",
+      placeholder: "Find session (Tab: ask Claude)",
       autofocus: false,
-      onEdit: (v) => setQuery(typeof v === "string" ? v : v?.text ?? ""),
-      onSubmit: (v) => {
-        const first = (matches() ?? [])[0];
-        if (first) send(`put:${first.name}`);
-        setQuery("");
+      focusTarget: true,
+      onEdit: (v) => {
+        setQuery(typeof v === "string" ? v : v?.text ?? "");
+        setSel(0);
       },
-      onCancel: () => setQuery(""),
+      onKey: (k) => {
+        const n = navItems().length;
+        if (k === "down" && n) setSel(Math.min(sel() + 1, n - 1));
+        else if (k === "up") setSel(Math.max(Math.min(sel(), n - 1) - 1, 0));
+        else if (k === "tab" && query().trim()) send("find:" + query().trim());
+      },
+      onSubmit: (v, info) => {
+        if (info?.reason === "blur") return; // clicking a row or elsewhere keeps the query
+        const items = navItems();
+        const item = items[Math.min(sel(), items.length - 1)];
+        if (item) send(`put:${item.name}`);
+        else if (query().trim()) {
+          send("find:" + query().trim());
+          return;
+        }
+        setQuery("");
+        setSel(0);
+      },
+      onCancel: () => {
+        setQuery("");
+        setSel(0);
+      },
     }).font(fs(12)),
   ]).paddingHorizontal(8).paddingVertical(2);
 }
 // Ask Claude: the query goes to a Claude session on the host, which ranks
 // sessions by what they are about (cwd and recent output), not only by name.
-const findFeed = pick(() => feed()?.find);
 const askItems = computed(() => {
   const q = query().trim();
   const f = findFeed();
@@ -162,6 +200,7 @@ function askRow(it) {
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
+    .background(() => (selectedKey() === "c:" + it().name ? "#5A8DEE33" : null))
     .help(() => it().why)
     .onTap(() => send(`put:${it().name}`));
   return draggable(h, JSON.stringify({ session: it().name }));
@@ -372,7 +411,7 @@ function treeRowBody(r) {
     .paddingLeading(() => 6 + Math.round(12 * scale()) * (r().level ?? 0))
     .paddingTrailing(8)
     .paddingVertical(() => (isFolder() ? 2 : 1))
-    .background(() => (r().slot ? "#5A8DEE1F" : null))
+    .background(() => (query().trim() && selectedKey() === "l:" + r().id ? "#5A8DEE33" : r().slot ? "#5A8DEE1F" : null))
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")

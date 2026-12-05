@@ -1,7 +1,9 @@
 import AppKit
+import CmuxSwiftRenderUI
 
 /// Focus Sidebar (cx-zjtn.5): the workspace list takes the keyboard, as in
-/// cmux-next. Down/Up select the next/previous workspace while the list keeps
+/// cmux-next. A JS sidebar's `focusTarget` text field takes it instead when
+/// that sidebar is showing. Down/Up select the next/previous workspace while the list keeps
 /// focus; Return or Escape hand the keyboard back to the selected workspace.
 extension AppDelegate {
     /// Reveals the window's workspace sidebar when hidden and focuses its list.
@@ -45,6 +47,14 @@ extension AppDelegate {
     }
 
     private func focusSidebarTable(in window: NSWindow, attemptsLeft: Int) {
+        // A JS sidebar (Settings > Sidebar > custom) names its keyboard entry
+        // point with `TextField(..., { focusTarget: true })`, e.g. a search box.
+        if let field = SidebarKeyboardFocus.focusTargetField(in: window.contentView),
+           !field.isHiddenOrHasHiddenAncestor {
+            window.makeFirstResponder(field)
+            (field as? NSTextField)?.currentEditor()?.selectAll(nil)
+            return
+        }
         if let table = Self.sidebarTable(in: window.contentView), !table.isHiddenOrHasHiddenAncestor {
             window.makeFirstResponder(table)
             return

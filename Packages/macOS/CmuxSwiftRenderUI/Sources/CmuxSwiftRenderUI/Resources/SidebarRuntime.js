@@ -382,7 +382,10 @@
   // focus: its click handler just created it and focus hasn't moved since
   // (rename editors), or focus is already in one of its fields. A field mounted any other way, such as by a data update while
   // the user types in a terminal, stays unfocused. Return submits, Escape
-  // cancels.
+  // cancels. onSubmit gets (text, {reason}): reason is "return" for Return and
+  // "blur" when the edit ended by focus loss. onKey(key) receives "up",
+  // "down" and "tab" (the field keeps them from AppKit). focusTarget: true
+  // marks the field the Focus Sidebar shortcut puts the keyboard in.
   g.TextField = (value, opts) => {
     const node = makeNode("textfield", {});
     setProp(node.__nodeId, "text", value);
@@ -392,6 +395,11 @@
     if (opts && opts.onSubmit) handlers[node.__nodeId].submit = opts.onSubmit;
     if (opts && opts.onCancel) handlers[node.__nodeId].cancel = opts.onCancel;
     if (opts && opts.onEdit) handlers[node.__nodeId].edit = opts.onEdit;
+    if (opts && opts.onKey) {
+      handlers[node.__nodeId].key = opts.onKey;
+      setProp(node.__nodeId, "handlesKeys", true);
+    }
+    if (opts && opts.focusTarget) setProp(node.__nodeId, "focusTarget", true);
     return node;
   };
 
@@ -550,7 +558,9 @@
     }
     if (event === "doubletap" && nodeHandlers.doubletap) nodeHandlers.doubletap(payload);
     if (event === "dragOut" && nodeHandlers.dragOut) nodeHandlers.dragOut(payload ? payload.payload : null);
-    if (event === "submit" && nodeHandlers.submit) nodeHandlers.submit(payload ? payload.text : "");
+    if (event === "submit" && nodeHandlers.submit)
+      nodeHandlers.submit(payload ? payload.text : "", { reason: (payload && payload.reason) || "return" });
+    if (event === "key" && nodeHandlers.key) nodeHandlers.key(payload ? payload.key : "");
     if (event === "cancel" && nodeHandlers.cancel) nodeHandlers.cancel(payload);
     if (event === "edit" && nodeHandlers.edit) nodeHandlers.edit(payload ? payload.text : "");
     runPending();

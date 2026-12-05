@@ -7,4 +7,9 @@ final class SceneTextField: NSTextField {
     weak var autofocusGate: SceneAutofocusGate?
     /// The scene node this field renders; the gate grants focus per node.
     var nodeId = ""
+    /// The sidebar's keyboard entry point: the Focus Sidebar shortcut puts
+    /// the keyboard here (`TextField(..., { focusTarget: true })`).
+    var isFocusTarget = false
+    /// The JS side has an `onKey` handler, so arrows and Tab go to it.
+    var handlesKeys = false
 }

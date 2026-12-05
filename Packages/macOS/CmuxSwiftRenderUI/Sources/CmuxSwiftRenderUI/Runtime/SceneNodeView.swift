@@ -352,6 +352,8 @@ private struct SceneTextFieldView: NSViewRepresentable {
             weight: Self.nsWeight(node.string("weight"))
         )
         field.delegate = context.coordinator
+        field.isFocusTarget = node.bool("focusTarget")
+        field.handlesKeys = node.bool("handlesKeys")
         // Rename editors grab focus on mount (type-over ready), but only
         // focus the user gave this sidebar: a click in it just now, or focus
         // already in one of its fields. A field that a data update mounts
@@ -375,6 +377,8 @@ private struct SceneTextFieldView: NSViewRepresentable {
 
     func updateNSView(_ field: SceneTextField, context: Context) {
         field.placeholderString = node.string("placeholder")
+        field.isFocusTarget = node.bool("focusTarget")
+        field.handlesKeys = node.bool("handlesKeys")
     }
 
     private static func nsWeight(_ token: String?) -> NSFont.Weight {
@@ -405,6 +409,10 @@ private struct SceneTextFieldView: NSViewRepresentable {
                 sink.send(nodeId, "cancel", [:])
                 return true
             }
+            if (control as? SceneTextField)?.handlesKeys == true, let key = SceneTextFieldKeys.key(for: selector) {
+                sink.send(nodeId, "key", ["key": key])
+                return true
+            }
             return false
         }
 
@@ -428,7 +436,9 @@ private struct SceneTextFieldView: NSViewRepresentable {
             // commit. Escape set `finished` above and must not also submit.
             guard !finished, let field = notification.object as? NSTextField else { return }
             finished = true
-            sink.send(nodeId, "submit", ["text": field.stringValue])
+            let movement = notification.userInfo?["NSTextMovement"] as? Int
+            sink.send(nodeId, "submit", ["text": field.stringValue,
+                                         "reason": SceneTextFieldKeys.submitReason(movement: movement)])
         }
     }
 }

@@ -311,8 +311,8 @@ export const shortcutCategories: ShortcutCategory[] = [
         combos: [],
         description: { en: "Focus the workspace sidebar", ja: "ワークスペースサイドバーにフォーカス" },
         note: {
-          en: "unbound by default; ↑/↓ select workspaces; Return or Esc returns to the terminal",
-          ja: "デフォルトでは未割り当て。↑/↓でワークスペースを選択、ReturnまたはEscでターミナルに戻る",
+          en: "unbound by default; ↑/↓ select workspaces; Return or Esc returns to the terminal. With a custom sidebar, focuses its search field",
+          ja: "デフォルトでは未割り当て。↑/↓でワークスペースを選択、ReturnまたはEscでターミナルに戻る。カスタムサイドバーでは検索フィールドにフォーカス",
         },
       },
       {

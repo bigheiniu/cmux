@@ -8,7 +8,7 @@ extension SceneEventSink {
     /// The field's own `submit`/`cancel`/`edit` must not re-blur (`edit` fires
     /// on every keystroke of a live search field). Drag feedback and drag-out
     /// are informational: a drag leaving the sidebar is not a click in it.
-    static let nonBlurringEvents: Set<String> = ["submit", "cancel", "edit", "dragChange", "dragOut"]
+    static let nonBlurringEvents: Set<String> = ["submit", "cancel", "edit", "key", "dragChange", "dragOut"]
 
     static func blursActiveEditor(_ event: String) -> Bool {
         !nonBlurringEvents.contains(event)

@@ -53,3 +53,22 @@ struct SceneTextFieldKeyTests {
         #expect(root.bool("focusTarget") == false)
     }
 }
+
+@MainActor
+@Suite("Sidebar focus target lookup")
+struct SidebarFocusTargetTests {
+    @Test func findsTheVisibleFocusTargetField() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        let other = SceneTextField(string: "")
+        let target = SceneTextField(string: "")
+        target.isFocusTarget = true
+        let box = NSView()
+        box.addSubview(target)
+        root.addSubview(other)
+        root.addSubview(box)
+        #expect(SidebarKeyboardFocus.focusTargetField(in: root) === target)
+        box.isHidden = true
+        #expect(SidebarKeyboardFocus.focusTargetField(in: root) == nil)
+        #expect(SidebarKeyboardFocus.focusTargetField(in: nil) == nil)
+    }
+}

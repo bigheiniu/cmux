@@ -102,7 +102,11 @@ hero+queue, `agents-dense` monospace), and
 `kitchen-sink` (every runtime feature on one panel) are right-panel-shaped
 examples.
 
-`TextField(value, opts)` opts: `placeholder`, `onSubmit(text)`, `onCancel()`,
+`TextField(value, opts)` opts: `placeholder`, `onSubmit(text, {reason})`
+(`reason` is `"return"` for Return, `"blur"` when focus left the field),
+`onCancel()`, `onKey(key)` (receives `"up"`, `"down"` and `"tab"` so a search
+field can drive a result list from the keyboard), `focusTarget: true` (the
+field the Focus Sidebar shortcut focuses while this sidebar shows),
 `onEdit(text)` (fires per keystroke - live search), `autofocus` (default
 true; pass `false` for persistent fields such as a search box). An autofocus
 field takes keyboard focus when it appears only if the user gave the sidebar
