@@ -3,7 +3,10 @@
 // Data: feeds.cockpit.stats, pushed by cmux-cockpit's feeder.
 
 const cockpit = () => (data.feeds() ?? {}).cockpit ?? {};
-const st = () => cockpit().stats ?? {};
+// Re-render only when the stats change, not on every tree push.
+const statsText = computed(() => JSON.stringify(cockpit().stats ?? {}));
+const statsObj = computed(() => JSON.parse(statsText()));
+const st = () => statsObj();
 
 const TRACK = "#80808030";
 const level = (f) => (f > 0.9 ? "#FF453A" : f > 0.75 ? "#FF9F0A" : "#30D158");

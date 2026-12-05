@@ -6,6 +6,16 @@
 // Install: cmux-cockpit up copies this file to ~/.config/cmux/sidebars/.
 
 const feed = () => (data.feeds() ?? {}).cockpit;
+// One field of the feed that only notifies when its content changes: the feeder
+// pushes the whole feed every few seconds (CPU, ages, previews), and without
+// this every push re-rendered every row, which made taps feel laggy.
+const pick = (fn) => {
+  const text = computed(() => JSON.stringify(fn() ?? null));
+  return computed(() => JSON.parse(text()));
+};
+const previews = pick(() => feed()?.previews);
+const feedSlots = pick(() => feed()?.slots);
+const feedViews = pick(() => feed()?.views);
 const send = (value) => cmux("sidebar.feed.emit", { key: "cockpit", value: value });
 
 // Folding and slot targeting are local and instant; the feeder only persists
@@ -33,8 +43,15 @@ const RECENT = "\u25f7"; // "最新": sessions opened today; always open, not a 
 const AGENT_GLYPH = { working: "\u25D0", waiting: "\u25C6", done: "\u2713" };
 const AGENT_COLOR = { working: "#5A8DEE", waiting: "orange", done: "green" };
 const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
+// Tree tabs: 最新 (by time), 热区 (last 48h by topic, grouped by the tls
+// agent), 全部 (the tmux-groups.conf folders). Switching is local and instant.
+const [tabLocal, setTabLocal] = signal(null);
+const treeTab = () => tabLocal() ?? feed()?.treeView ?? "all";
+const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
+const tabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
 const allRows = computed(() => {
-  let rows = feed()?.rows ?? [];
+  let rows = tabRows() ?? [];
+  if (treeTab() !== "all") return rows; // refiling by drag only makes sense in the folder tree
   const moves = pendingMoves();
   const names = Object.keys(moves);
   if (!names.length) return rows;
@@ -159,9 +176,6 @@ function header() {
     Image("arrow.clockwise").font(11).secondary().cursor("pointer")
       .help("Refresh: reload the session tree now and re-sync the panes")
       .onTap(() => send("refresh")),
-    Image("rectangle.3.group").font(11).secondary().cursor("pointer")
-      .help(() => feed()?.regroup || "Regroup: file new sessions into folders now (tmux-groups-headless.sh on the host)")
-      .onTap(() => send("regroup")),
     Text(() => (feed() ? feed().sketch : ""))
       .font("caption")
       .monospaced()
@@ -187,7 +201,7 @@ function header() {
 // The panes of the current view, in layout order (left/top first). Click
 // focuses one; right-click to empty, split or close it.
 function slots() {
-  return ForEach({ items: () => feed()?.slots ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
+  return ForEach({ items: () => feedSlots() ?? [], key: (s) => s.leaf ?? String(s.i) }, (s) =>
     HStack({ spacing: 6 }, [
       Text(() => `${s().i + 1}`)
         .font("caption")
@@ -290,7 +304,7 @@ function treeRowBody(r) {
     .hoverBackground("#8882")
     .cursor("pointer")
     .fixed(() => r().kind !== "session")
-    .help(() => r().preview || "")
+    .help(() => (previews() ?? {})[r().name] || "")
     .onTap(() => {
       const row = r();
       if (row.kind === "more") toggleFolder(row.path);
@@ -325,7 +339,7 @@ function views() {
       Spacer(),
       Image("plus").font(11).secondary().cursor("pointer").help("New empty view").onTap(() => send("newview")),
     ]).paddingHorizontal(8),
-    ForEach({ items: () => feed()?.views ?? [], key: (v) => v.name }, (v) =>
+    ForEach({ items: () => feedViews() ?? [], key: (v) => v.name }, (v) =>
       HStack({ spacing: 6 }, [
         Circle({ size: 6 }).fill(() => (currentView() === v().name ? "accent" : "#8886")),
         Text(() => v().name).font(12).weight(() => (currentView() === v().name ? "semibold" : "regular")).lineLimit(1).fixedSize(),
@@ -348,6 +362,37 @@ function views() {
   ]);
 }
 
+function tabs() {
+  const tab = (id, label, hint) =>
+    Text(label)
+      .font(11)
+      .weight(() => (treeTab() === id ? "semibold" : "regular"))
+      .color(() => (treeTab() === id ? "accent" : "secondary"))
+      .paddingHorizontal(8)
+      .paddingVertical(2)
+      .background(() => (treeTab() === id ? "#5A8DEE26" : null))
+      .cornerRadius(5)
+      .cursor("pointer")
+      .help(hint)
+      .onTap(() => {
+        setTabLocal(id);
+        send(`treeview:${id}`);
+      });
+  return HStack({ spacing: 2 }, [
+    tab("recent", "最新", "Sessions you opened in the last 24h, most recent first"),
+    tab("hot", "热区", "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)"),
+    tab("all", "全部", "All folders (tmux-groups.conf)"),
+    Spacer(),
+    Image("sparkles.rectangle.stack").font(11).secondary().cursor("pointer")
+      .help(() => feed()?.regroup || "Regroup 热区: ask the tls agent to group the last 48h by topic")
+      .onTap(() => {
+        setTabLocal("hot");
+        send("treeview:hot");
+        send("regroup");
+      }),
+  ]).paddingHorizontal(8);
+}
+
 const tree = () =>
   Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow);
 
@@ -358,7 +403,7 @@ sidebar(() =>
     ? VStack({ spacing: 4, fill: true }, [
         header(),
         startButton(),
-        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), VStack({ spacing: 2 }, [search(), tree()])]),
+        VSplit({ id: "cockpit", fractions: "0.14,0.14" }, [views(), slots(), VStack({ spacing: 2 }, [tabs(), search(), tree()])]),
       ])
-    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), search(), tree()])
+    : VStack({ spacing: 4 }, [header(), startButton(), views(), Divider(), slots(), Divider(), tabs(), search(), tree()])
 );

@@ -239,3 +239,27 @@ class Views(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TreeTabs(Base):
+    def test_three_tabs_recent_by_attach_and_hot_by_topic(self):
+        s = lambda n, t: {"name": n, "windows": 1, "attached": False, "activity": t}
+        now = 1_000_000
+        tree = {"children": {"eval": {"children": {}, "sessions": [s("a", now - 10), s("b", now - 20)]}},
+                "sessions": [s("c", now - 5)]}
+        hot = {"children": {"d8 重启": {"children": {}, "sessions": [s("b", now - 20)]},
+                            self.ck.UNGROUPED: {"children": {}, "sessions": [s("c", now - 5)]}}, "sessions": []}
+        data = {"tree": tree, "hot": hot, "opened": {"b": now - 100, "c": now - 50}, "agents": {"a": "waiting"}}
+        st = self.ck.load_state("h", "t")
+        tabs = self.ck.tree_feed(data, st, now)
+        sess = lambda rows: [r["name"] for r in rows if r["kind"] == "session" and r["anc"][:1] != [self.ck.PINNED]]
+        self.assertEqual(sess(tabs["recent"]), ["c", "b"])  # opened within a day, newest first
+        self.assertEqual(sess(tabs["all"]), ["a", "b", "c"])
+        self.assertEqual(sess(tabs["hot"]), ["b", "c"])
+        folders = [r["name"] for r in tabs["hot"] if r["kind"] == "folder" and not r.get("pinned")]
+        self.assertEqual(folders, ["d8 重启", "未分类"])
+        # Needs you is on top of every tab; hot folder paths don't collide with the folder tree's.
+        for rows in tabs.values():
+            self.assertEqual(rows[0]["name"], "Needs you")
+        self.assertTrue(all(r["path"].startswith("h:") for r in tabs["hot"] if r["kind"] == "folder" and not r.get("pinned")))
+        self.assertEqual(len({r["id"] for r in tabs["hot"]}), len(tabs["hot"]))

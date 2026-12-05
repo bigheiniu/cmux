@@ -48,6 +48,7 @@ CONFIG_ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
 CACHE_ROOT = Path.home() / ".cache" / "cmux-cockpit"
 CM_DIR = CACHE_ROOT / "cm"
 TREE_SCRIPT = os.environ.get("COCKPIT_TREE_SCRIPT", "~/workspace/PostTrain/scripts/tmux-tree.py")
+TLS_SESSION = os.environ.get("COCKPIT_TLS_SESSION", "tls")  # the Claude session that owns tls
 AUTO_SPLIT_LIMIT = 4  # a click splits until there are this many panes, then replaces
 UNGROUPED = "未归类"
 
@@ -1563,51 +1564,71 @@ def session_names(path, tree):
 
 
 def tree_feed(tree_data, st, now):
-    tree = (tree_data or {}).get("tree") or {}
+    """Rows for each of the three tree tabs (the sidebar switches locally):
+    all = the tmux-groups.conf folders, recent = every session newest-attached
+    first, hot = sessions attached in the last 48h in the tls agent's topics.
+    "Needs you" is pinned on top of every tab."""
+    td = tree_data or {}
     slot_of = {name: i + 1 for i, name in enumerate(slot_names(st)) if name}
-    agents = (tree_data or {}).get("agents") or {}
-    rows = []
-    # Sessions that want you (a pending prompt, or finished and not looked at)
-    # pinned on top; they also stay in their own folders.
-    # Ignored ones ("✕") stay hidden until their state changes (a new prompt).
+    agents = td.get("agents") or {}
+    previews = td.get("previews") or {}
+    opened = td.get("opened") or {}
+    pinned = []
+    # Sessions that want you (a pending prompt, or finished and not looked at);
+    # ignored ones ("✕") stay hidden until their state changes (a new prompt).
     dismissed = st.get("dismissed") or {}
     need = sorted((n for n, a in agents.items() if a in ("waiting", "done") and dismissed.get(n) != a),
                   key=lambda n: (agents[n] != "waiting", n))
     if need:
-        rows.append({"id": "f:" + PINNED, "kind": "folder", "level": 0, "name": "Needs you", "path": PINNED,
-                     "count": len(need), "anc": [], "pinned": True, "ungrouped": False,
-                     "waiting": sum(agents[n] == "waiting" for n in need), "working": 0})
+        pinned.append({"id": "f:" + PINNED, "kind": "folder", "level": 0, "name": "Needs you", "path": PINNED,
+                       "count": len(need), "anc": [], "pinned": True, "ungrouped": False,
+                       "waiting": sum(agents[n] == "waiting" for n in need), "working": 0})
         for n in need:
-            rows.append({"id": "n:" + n, "kind": "session", "level": 1, "name": n, "anc": [PINNED],
-                         "attached": False, "age": "", "idle": False, "slot": slot_of.get(n, 0),
-                         "agent": agents[n]})
-    # Sessions opened (attached) since local midnight, newest first.
-    opened = (tree_data or {}).get("opened") or {}
-    midnight = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    today = sorted((n for n, t in opened.items() if t >= midnight), key=lambda n: -opened[n])
-    if today:
-        rows.append({"id": "f:" + RECENT, "kind": "folder", "level": 0, "name": "最新", "path": RECENT,
-                     "count": len(today), "anc": [], "pinned": True, "ungrouped": False,
-                     "waiting": sum(agents.get(n) == "waiting" for n in today),
-                     "working": sum(agents.get(n) == "working" for n in today)})
-        for n in today:
-            rows.append({"id": "r:" + n, "kind": "session", "level": 1, "name": n, "anc": [RECENT],
-                         "attached": False, "age": age(max(0, now - opened[n])), "idle": False,
-                         "slot": slot_of.get(n, 0), "agent": agents.get(n, ""),
-                         "preview": ((tree_data or {}).get("previews") or {}).get(n, "")})
-    # Every row with its ancestor folders: the sidebar folds locally, so a click
-    # on a folder redraws in the same frame instead of waiting for a round trip.
-    previews = (tree_data or {}).get("previews") or {}
+            pinned.append({"id": "n:" + n, "kind": "session", "level": 1, "name": n, "anc": [PINNED],
+                           "attached": False, "age": "", "idle": False, "slot": slot_of.get(n, 0),
+                           "agent": agents[n]})
+    # 最新: every session, by last attach (never-attached ones last, by activity).
+    sessions = {}
+    def collect(node):
+        for x in node.get("sessions", []):
+            sessions[x["name"]] = x
+        for c in node.get("children", {}).values():
+            collect(c)
+    collect(td.get("tree") or {})
+    order = sorted((n for n in sessions if opened.get(n, 0) >= now - 86400), key=lambda n: -opened[n])
+    recent = []
+    for n in order:
+        row = session_row({"name": n, "level": 0, "s": sessions[n]}, [], now, slot_of, agents, previews)
+        row["id"] = "r:" + n
+        if opened.get(n):  # age here = since you last opened it
+            row["age"] = age(max(0, now - opened[n]))
+        recent.append(row)
+    hot = folder_rows(td.get("hot") or {}, "h:", slot_of, agents, previews, now, fold_stale=False,
+                      ungrouped_name="未分类")
+    return {"all": pinned + folder_rows(td.get("tree") or {}, "", slot_of, agents, previews, now),
+            "recent": pinned + recent, "hot": pinned + hot}
+
+
+def folder_rows(tree, prefix, slot_of, agents, previews, now, fold_stale=True, ungrouped_name=None):
+    """Every row of a folder tree with its ancestor folders, so the sidebar
+    folds locally. `prefix` keeps a second tree's fold state apart."""
+    rows = []
     flat = flatten(tree, lambda p: True, "")[:800]
+    for r in flat:
+        r["anc"] = [prefix + a for a in r["anc"]]
+        if r["kind"] == "folder":
+            r["path"] = prefix + r["path"]
     i = 0
     while i < len(flat):
         r = flat[i]
         if r["kind"] == "folder":
-            rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"], "name": r["name"],
+            raw = r["path"][len(prefix):]
+            rows.append({"id": "f:" + r["path"], "kind": "folder", "level": r["level"],
+                         "name": ungrouped_name if ungrouped_name and r["name"] == UNGROUPED else r["name"],
                          "path": r["path"], "count": r["count"], "anc": r["anc"],
                          "ungrouped": r["name"] == UNGROUPED,
-                         "waiting": sum(agents.get(n) == "waiting" for n in session_names(r["path"], tree)),
-                         "working": sum(agents.get(n) == "working" for n in session_names(r["path"], tree))})
+                         "waiting": sum(agents.get(n) == "waiting" for n in session_names(raw, tree)),
+                         "working": sum(agents.get(n) == "working" for n in session_names(raw, tree))})
             i += 1
             continue
         # A folder's sessions are one contiguous run: newest first, and the ones
@@ -1619,17 +1640,19 @@ def tree_feed(tree_data, st, now):
         run = sorted(flat[i:j], key=lambda x: -x["s"]["activity"])
         fresh, stale = [], []
         for x in run:
-            keep = slot_of.get(x["name"]) or agents.get(x["name"]) in ("waiting", "working", "done")
+            keep = (not fold_stale or slot_of.get(x["name"])
+                    or agents.get(x["name"]) in ("waiting", "working", "done"))
             (fresh if keep or now - x["s"]["activity"] <= STALE_SECONDS else stale).append(x)
-        folder = r["anc"][-1] if r["anc"] else ""
+        folder = r["anc"][-1] if r["anc"] else prefix
         for x in fresh:
-            rows.append(session_row(x, x["anc"], now, slot_of, agents, previews))
+            rows.append(dict(session_row(x, x["anc"], now, slot_of, agents, previews), id=f"s:{prefix}{x['name']}"))
         if stale:
             more = "m:" + folder
             rows.append({"id": "f:" + more, "kind": "more", "level": r["level"], "name": f"More ({len(stale)} idle > 2d)",
                          "path": more, "count": len(stale), "anc": r["anc"]})
             for x in stale:
-                rows.append(session_row(x, x["anc"] + [more], now, slot_of, agents, previews))
+                rows.append(dict(session_row(x, x["anc"] + [more], now, slot_of, agents, previews),
+                                 id=f"s:{prefix}{x['name']}"))
         i = j
     return rows
 
@@ -1642,8 +1665,7 @@ def session_row(r, anc, now, slot_of, agents, previews):
     idle = max(0, now - s["activity"])
     return {"id": "s:" + r["name"], "kind": "session", "level": r["level"], "name": r["name"],
             "anc": anc, "attached": s["attached"], "age": age(idle), "idle": idle > 6 * 3600,
-            "slot": slot_of.get(r["name"], 0), "agent": agents.get(r["name"], ""),
-            "preview": previews.get(r["name"], "")}
+            "slot": slot_of.get(r["name"], 0), "agent": agents.get(r["name"], "")}
 
 
 def cmd_feeder(a):
@@ -1661,21 +1683,20 @@ def cmd_feeder(a):
     regroup_state = {}
 
     def run_regroup():
-        """The host's own sorter (tmux-groups-headless.sh, also run by cron): a
-        headless Claude files unclassified sessions into existing folders and
-        commits tmux-groups.conf; the tree picks the change up by itself."""
-        regroup_state.update(running=True, text="Regrouping…")
-        d = os.path.dirname(TREE_SCRIPT)
-        cmd = (f"bash {d}/tmux-groups-headless.sh; "
-               f"tail -n 40 $(dirname {d})/scratch/tmux-groups-sync/sync.log 2>/dev/null"
-               " | grep -E '^(OK|SKIP|FAIL|note)|->' | tail -n 4")
+        """热区 button: hand the last 48h of sessions to the tls agent (a Claude
+        session on the host), which groups them by topic into tmux-hot.conf;
+        the 热区 tab redraws when that file changes."""
+        regroup_state.update(running=True, text="Sending to tls…", sent=time.time())
         try:
-            r = subprocess.run(ssh_cmd(host) + [cmd], capture_output=True, text=True, timeout=600, env=ssh_env())
-            text = r.stdout.strip() or "Regroup finished"
-        except (OSError, subprocess.TimeoutExpired) as e:
-            text = f"Regroup failed: {e}"
-        regroup_state.update(running=False, text="Last regroup: " + text)
-        actions.put("refresh")
+            r = subprocess.run(ssh_cmd(host) + [remote_python("hotask", TREE_SCRIPT, TLS_SESSION)],
+                               capture_output=True, text=True, timeout=60, env=ssh_env())
+            res = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            res = {"ok": False, "error": str(e)[:120]}
+        if res.get("ok"):
+            regroup_state.update(text=f"Sent {res.get('n', 0)} sessions to tls; 热区 updates when it commits")
+        else:
+            regroup_state.update(running=False, text="Regroup failed: " + res.get("error", "?"))
     actions = queue.Queue()
 
     def listen():
@@ -1762,6 +1783,9 @@ def cmd_feeder(a):
         elif verb == "refresh":  # header button: reload the tree and re-sync panes now
             tree.restart()
             reconcile(host, tab)
+        elif verb == "treeview" and arg in ("all", "recent", "hot"):
+            st["treeView"] = arg
+            save_state(host, tab, st)
         elif verb == "regroup":  # header button: file new sessions into folders now
             if not regroup_state.get("running"):
                 threading.Thread(target=run_regroup, daemon=True).start()
@@ -1883,6 +1907,10 @@ def cmd_feeder(a):
                 st["dismissed"] = keep
                 save_state(host, tab, st)
         now = (tree_data or {}).get("now", int(time.time()))
+        tabs = tree_feed(tree_data, st, now)
+        if regroup_state.get("running") and (tree_data or {}).get("hot_at", 0) > regroup_state.get("sent", 0):
+            regroup_state.update(running=False, text="热区 regrouped by tls at "
+                                 + time.strftime("%H:%M", time.localtime(tree_data["hot_at"])))
         feed = {
             "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
             "error": "" if tree.online() else tree.error,
@@ -1892,7 +1920,9 @@ def cmd_feeder(a):
             "slots": [{"i": i, "leaf": l, "name": st["sessions"].get(l, ""), "active": l == st["active"],
                        "surface": leaf_surface(rt, l)}
                       for i, l in enumerate(leaves(st["tree"]))],
-            "rows": tree_feed(tree_data, st, now),
+            "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
+            "previews": (tree_data or {}).get("previews") or {},
+            "treeView": st.get("treeView") or "all",
             "open": st["open"],
             "view": st["view"],
             "views": [{"name": v["name"], "current": v["name"] == st["view"],
@@ -1987,7 +2017,8 @@ def _watch_stdin():
     except OSError:
         pass
     os._exit(0)
-threading.Thread(target=_watch_stdin, daemon=True).start()
+if sys.argv[1] in ("tree", "stats"):  # long-lived streams end with their local side
+    threading.Thread(target=_watch_stdin, daemon=True).start()
 FMT = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}"
 
 def emit(obj):
@@ -2092,6 +2123,30 @@ class Previews:
         self.data = out
         return out
 
+HOT_SECONDS = 48 * 3600
+
+def mod_count(node):
+    return len(node.get("sessions", [])) + sum(mod_count(c) for c in node.get("children", {}).values())
+
+def hot_context(out_path):
+    """Sessions attached in the last 48h with their cwd and a few output lines,
+    for the tls agent to group by topic."""
+    r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}\t#{session_last_attached}\t#{pane_current_path}"],
+                       capture_output=True, text=True)
+    now, items = time.time(), []
+    for l in r.stdout.splitlines() if r.returncode == 0 else []:
+        n, t, cwd = (l.split("\t") + ["", ""])[:3]
+        if t.isdigit() and int(t) >= now - HOT_SECONDS:
+            c = subprocess.run(["tmux", "capture-pane", "-p", "-t", "=" + n + ":", "-S", "-30"],
+                               capture_output=True, text=True)
+            tail = [x.rstrip()[:160] for x in c.stdout.splitlines() if x.strip()][-12:]
+            items.append({"session": n, "last_attached": int(t), "cwd": cwd, "tail": tail})
+    items.sort(key=lambda x: -x["last_attached"])
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump({"generated": int(now), "sessions": items}, f, ensure_ascii=False, indent=1)
+    return len(items)
+
 def tree_loop(script):
     agents = Agents()
     previews = Previews()
@@ -2105,8 +2160,17 @@ def tree_loop(script):
         except Exception:
             mod = None
     conf = os.path.join(os.path.dirname(script), "tmux-groups.conf")
+    hot_conf = os.path.join(os.path.dirname(script), "tmux-hot.conf")  # 热区 view, written by the tls agent
     groups, conf_m = [], None
+    hot_groups, hot_m = [], None
     while True:
+        try:
+            m = os.stat(hot_conf).st_mtime
+            if mod and m != hot_m:
+                from pathlib import Path
+                hot_groups, hot_m = mod.load_groups(Path(hot_conf)), m
+        except OSError:
+            hot_groups, hot_m = [], None
         try:
             m = os.stat(conf).st_mtime
             if mod and m != conf_m:
@@ -2136,8 +2200,14 @@ def tree_loop(script):
             n, _, t = l.rpartition("\t")
             if t.isdigit() and int(t) > 0:
                 opened[n] = int(t)
+        recent = [row for row in rows if opened.get(row[0], 0) >= time.time() - HOT_SECONDS]
+        hot = None
+        if mod:
+            hot = mod.build_tree(recent, hot_groups)
+            for k in [k for k, v in hot["children"].items() if not mod_count(v)]:
+                del hot["children"][k]  # folders whose sessions all cooled down
         emit({"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag, "previews": pv,
-              "opened": opened})
+              "opened": opened, "hot": hot, "hot_at": int(hot_m or 0)})
         time.sleep(3)
 
 TS = re.compile(rb'"timestamp":"([^"]+)"')
@@ -2429,6 +2499,23 @@ def stats_loop():
 mode = sys.argv[1]
 if mode == "tree":
     tree_loop(sys.argv[2])
+elif mode == "hotask":  # hotask <tree script> <tls tmux session>: ask the tls agent to regroup 热区
+    d = os.path.dirname(os.path.expanduser(sys.argv[2]))
+    ctx = os.path.join(os.path.dirname(d), "scratch/tmux-hot/context.json")
+    n = hot_context(ctx)
+    msg = ("[bmux 热区 regroup] 用户点了侧栏的重排按钮。请读 " + ctx + "（最近 48h attach 过的 " + str(n) +
+           " 个 tmux session：cwd + 最后几行输出），按语义/在做的事把它们分成最多 5 个主题文件夹，"
+           "写入 " + os.path.join(d, "tmux-hot.conf") + "（格式同 tmux-groups.conf：`主题: session ...`，"
+           "文件夹名短、中文为主；≤5 个 session 时用一个文件夹即可）。整份覆盖，不要改 tmux-groups.conf，"
+           "不要碰任何 session。写完 commit 这一个文件（message 以 tmux-hot: 开头）。")
+    sess = sys.argv[3]
+    if subprocess.run(["tmux", "has-session", "-t", "=" + sess]).returncode != 0:
+        print(json.dumps({"ok": False, "error": "no tmux session " + sess}))
+    else:
+        subprocess.run(["tmux", "send-keys", "-t", sess + ":", "-l", msg])
+        time.sleep(0.5)
+        subprocess.run(["tmux", "send-keys", "-t", sess + ":", "Enter"])
+        print(json.dumps({"ok": True, "n": n}))
 elif mode == "stats":
     stats_loop()
 '''
