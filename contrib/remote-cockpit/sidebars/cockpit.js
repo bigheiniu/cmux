@@ -82,11 +82,13 @@ const fuzzy = (q, name) => {
   }
   return true;
 };
+// Search covers every session (the All tab's rows), whichever tab is showing.
+const everyRow = pick(() => feed()?.rows);
 const matches = computed(() => {
   const q = query().trim();
   if (!q) return null;
   const seen = new Set();
-  return allRows().filter((r) => {
+  return (everyRow() ?? []).filter((r) => {
     if (r.kind !== "session" || seen.has(r.name) || !fuzzy(q, r.name)) return false;
     seen.add(r.name);
     return true;
