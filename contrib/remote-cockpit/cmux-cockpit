@@ -1096,6 +1096,11 @@ def reconcile(host, tab):
 
     gone = [l for l in known if leaf_surface(rt, l) and leaf_surface(rt, l) not in live_surfaces
             and reported_here(l) and settled(l)]
+    if by_surface and not set(by_surface) & live_surfaces:
+        # None of our surfaces is live: cmux restarted and restored the
+        # workspace with new surface ids, which the slots report shortly.
+        # That is not the user closing every pane; keep the layout.
+        return False
     pending = [l for l in known if l not in gone and l not in leaves(live)]
     before = json.dumps(st["tree"], sort_keys=True)
     if pending or not live:
