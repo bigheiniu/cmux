@@ -600,3 +600,50 @@ class FindScreen(Base):
     def test_no_answer_until_end(self):
         self.assertIsNone(self.parse("BMUXFIND 0123abcd 1 swe-c - x"))
         self.assertEqual(self.parse("BMUXFIND 0123abcd END")["matches"], [])
+
+
+class Docs(Base):
+    DOCS = [
+        {"key": "ephy:a", "url": "https://ephy.amazon.dev/a/x", "title": "IRSA steps", "summary": "setup",
+         "tags": "IRSA envforge", "project": "misc", "cluster": "envforge", "system": "ephy", "tmux": "synthetic-data", "ts": 200},
+        {"key": "ephy:b", "url": "https://ephy.amazon.dev/b/y", "title": "Board", "summary": "", "tags": "",
+         "project": "hub", "cluster": "boards", "system": "ephy", "tmux": "", "ts": 300},
+        {"key": "pippin:c", "url": "https://pippin.amazon.dev/docs/c", "title": "Design", "summary": "", "tags": "",
+         "project": "hub", "cluster": "boards", "system": "pippin", "tmux": "", "ts": 100},
+    ]
+
+    def test_docs_rows_group_by_project_then_topic_newest_first(self):
+        rows = self.ck.docs_rows(self.DOCS, open_paths={"d:hub", "d:hub/boards"}, now=400)
+        shape = [(r["kind"], r.get("name"), r["level"]) for r in rows]
+        self.assertEqual(shape, [
+            ("folder", "hub", 0), ("folder", "boards", 1), ("doc", "Board", 2), ("doc", "Design", 2),
+            ("folder", "misc", 0), ("folder", "envforge", 1), ("doc", "IRSA steps", 2),
+        ])
+        board = rows[2]
+        self.assertEqual(board["url"], "https://ephy.amazon.dev/b/y")
+        self.assertEqual(board["anc"], ["d:hub", "d:hub/boards"])
+        self.assertEqual(rows[0]["count"], 2)
+
+    def test_doc_urls_must_be_https_on_known_hosts(self):
+        ok = self.ck.doc_url_ok
+        self.assertTrue(ok("https://ephy.amazon.dev/a/x"))
+        self.assertTrue(ok("https://pippin.amazon.dev/docs/c"))
+        self.assertTrue(ok("https://htmlbin.beta.harmony.a2z.com/u/x"))
+        self.assertFalse(ok("http://ephy.amazon.dev/a"))
+        self.assertFalse(ok("https://evil.example.com/ephy.amazon.dev"))
+        self.assertFalse(ok("file:///etc/passwd"))
+        self.assertFalse(ok("javascript:alert(1)"))
+
+    def test_open_doc_adds_a_browser_tab_in_the_focused_pane(self):
+        calls = []
+        def rpc(m, p, timeout=5):
+            calls.append((m, p))
+            if m == "pane.list":
+                return {"panes": [{"id": "P1", "focused": False}, {"id": "P2", "focused": True}]}
+            return {"surface_id": "S"}
+        self.ck.cmux_rpc_json = rpc
+        self.assertTrue(self.ck.open_doc("h", "t", "https://ephy.amazon.dev/a/x"))
+        m, p = calls[-1]
+        self.assertEqual(m, "surface.create")
+        self.assertEqual((p["pane_id"], p["type"], p["url"], p["workspace_id"]), ("P2", "browser", "https://ephy.amazon.dev/a/x", "WS"))
+        self.assertFalse(self.ck.open_doc("h", "t", "https://evil.example.com/x"))
