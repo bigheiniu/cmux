@@ -298,11 +298,14 @@ def state_mtime(host, tab):
 
 def ssh_cmd(host, *, tty_=False, master="auto"):
     CM_DIR.mkdir(parents=True, exist_ok=True)
+    # Interactive terminals get their own connection: a session multiplexed
+    # over the ControlMaster never receives window resizes, so tmux keeps
+    # drawing at the size the pane had when it connected.
+    mux = (["-o", "ControlMaster=no", "-o", "ControlPath=none"] if tty_ else
+           ["-o", f"ControlMaster={master}", "-o", f"ControlPath={CM_DIR}/%C", "-o", "ControlPersist=600"])
     return [
         "ssh", "-tt" if tty_ else "-T",
-        "-o", f"ControlMaster={master}",
-        "-o", f"ControlPath={CM_DIR}/%C",
-        "-o", "ControlPersist=600",
+        *mux,
         # Notice a dead link in ~15s instead of the user's 11-minute default.
         "-o", "ServerAliveInterval=5",
         "-o", "ServerAliveCountMax=3",
