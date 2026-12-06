@@ -259,6 +259,35 @@ class Reconcile(Base):
         self.assertEqual(self.ck.leaves(self.ck.load_state("h", "t")["tree"]), [l1, l2])
 
 
+    def test_an_app_restart_that_replaces_every_surface_keeps_the_layout(self):
+        # cmux restores the workspace with new surface ids before the slots
+        # report them; that is a restart, not the user closing every pane.
+        self.write_state({"layout": "stack", "slots": ["a", "b", "c"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        before = self.ck.load_state("h", "t")["tree"]
+        layout = {"direction": "horizontal", "split": 0.5,
+                  "children": [{"pane": {"id": "Q1"}}, {"pane": {"id": "Q2"}}]}
+        panes = [{"id": "Q1", "surface_ids": ["NEW-1"], "selected_surface_id": "NEW-1", "focused": True},
+                 {"id": "Q2", "surface_ids": ["NEW-2"], "selected_surface_id": "NEW-2"}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.assertFalse(self.ck.reconcile("h", "t"))
+        st = self.ck.load_state("h", "t")
+        self.assertEqual(st["tree"], before)
+        self.assertEqual(self.ck.slot_names(st), ["a", "b", "c"])
+
+    def test_closing_the_last_pane_still_counts_when_others_are_live(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        layout = {"pane": {"id": "P1"}}
+        panes = [{"id": "P1", "surface_ids": [f"S-{l1}"], "selected_surface_id": f"S-{l1}", "focused": True}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: self.tree_reply(layout, panes)
+        self.assertTrue(self.ck.reconcile("h", "t"))
+        self.assertEqual(self.ck.leaves(self.ck.load_state("h", "t")["tree"]), [l1])
+
+
 class Views(Base):
     def test_same_shape_switch_reuses_panes_and_kicks_them(self):
         self.write_state({"layout": "cols", "slots": ["a", "b"], "view": "v1",
