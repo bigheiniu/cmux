@@ -100,24 +100,47 @@ const visibleRows = computed(() => {
 });
 
 // Keyboard: Focus Sidebar (bind it, e.g. cmd+shift+space) lands in the search
-// field; Up/Down move the highlight over Claude's matches, then the name
-// matches; Return opens it, Tab asks Claude, Escape clears.
-const [sel, setSel] = signal(0);
+// field. Up/Down move a highlight: with a query over Claude's matches, then the
+// name matches; without one over the visible tree. Return opens a session or
+// folds a folder, Tab asks Claude, Escape clears. The highlight follows a row
+// key, so folding keeps it in place.
+const [selKey, setSelKey] = signal(null);
+const [navActive, setNavActive] = signal(false);
 const findFeed = pick(() => feed()?.find);
 const navItems = computed(() => {
-  if (!query().trim()) return [];
-  const items = (findFeed()?.matches ?? []).map((m) => ({ key: "c:" + m.session, name: m.session }));
-  const seen = new Set(items.map((i) => i.name));
+  if (!query().trim()) {
+    return visibleRows().map((r) => ({ key: "l:" + r.id, row: r }));
+  }
+  const items = (findFeed()?.matches ?? []).map((m) => ({ key: "c:" + m.session, row: { kind: "session", name: m.session } }));
+  const seen = new Set(items.map((i) => i.row.name));
   for (const r of matches() ?? []) {
-    if (!seen.has(r.name)) items.push({ key: "l:" + r.id, name: r.name });
+    if (!seen.has(r.name)) items.push({ key: "l:" + r.id, row: r });
     seen.add(r.name);
   }
   return items;
 });
-const selectedKey = () => {
+const selIndex = () => {
   const items = navItems();
-  return items.length ? items[Math.min(sel(), items.length - 1)].key : null;
+  const i = items.findIndex((it) => it.key === selKey());
+  return i >= 0 ? i : 0;
 };
+const selectedKey = () => {
+  if (!navActive() && !query().trim()) return null;
+  const items = navItems();
+  return items.length ? items[selIndex()].key : null;
+};
+function resetNav() {
+  setSelKey(null);
+  setNavActive(false);
+}
+function activate(row) {
+  if (row.kind === "session") {
+    send(`put:${row.name}`);
+    return true;
+  }
+  if (row.kind === "more" || (row.kind === "folder" && !row.pinned)) toggleFolder(row.path);
+  return false;
+}
 function search() {
   return HStack({ spacing: 4 }, [
     Image("magnifyingglass").font(fs(10)).secondary(),
@@ -127,29 +150,36 @@ function search() {
       focusTarget: true,
       onEdit: (v) => {
         setQuery(typeof v === "string" ? v : v?.text ?? "");
-        setSel(0);
+        resetNav();
       },
       onKey: (k) => {
-        const n = navItems().length;
-        if (k === "down" && n) setSel(Math.min(sel() + 1, n - 1));
-        else if (k === "up") setSel(Math.max(Math.min(sel(), n - 1) - 1, 0));
-        else if (k === "tab" && query().trim()) send("find:" + query().trim());
+        const items = navItems();
+        if (k === "tab") {
+          if (query().trim()) send("find:" + query().trim());
+          return;
+        }
+        if (!items.length) return;
+        const from = navActive() || query().trim() ? selIndex() : k === "down" ? -1 : items.length;
+        const to = Math.max(0, Math.min(items.length - 1, from + (k === "down" ? 1 : -1)));
+        setSelKey(items[to].key);
+        setNavActive(true);
       },
       onSubmit: (v, info) => {
         if (info?.reason === "blur") return; // clicking a row or elsewhere keeps the query
         const items = navItems();
-        const item = items[Math.min(sel(), items.length - 1)];
-        if (item) send(`put:${item.name}`);
-        else if (query().trim()) {
-          send("find:" + query().trim());
+        const item = (navActive() || query().trim()) && items.length ? items[selIndex()] : null;
+        if (!item) {
+          if (query().trim()) send("find:" + query().trim());
           return;
         }
-        setQuery("");
-        setSel(0);
+        if (activate(item.row)) {
+          setQuery("");
+          resetNav();
+        }
       },
       onCancel: () => {
         setQuery("");
-        setSel(0);
+        resetNav();
       },
     }).font(fs(12)),
   ]).paddingHorizontal(8).paddingVertical(2);
@@ -411,7 +441,7 @@ function treeRowBody(r) {
     .paddingLeading(() => 6 + Math.round(12 * scale()) * (r().level ?? 0))
     .paddingTrailing(8)
     .paddingVertical(() => (isFolder() ? 2 : 1))
-    .background(() => (query().trim() && selectedKey() === "l:" + r().id ? "#5A8DEE33" : r().slot ? "#5A8DEE1F" : null))
+    .background(() => (selectedKey() === "l:" + r().id ? "#5A8DEE33" : r().slot ? "#5A8DEE1F" : null))
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
