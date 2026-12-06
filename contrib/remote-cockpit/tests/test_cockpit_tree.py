@@ -519,12 +519,19 @@ class Appearance(Base):
 
 
 class DefaultTerminal(Base):
-    def test_new_terminal_runs_interactive_ssh_over_shared_master(self):
+    def test_new_terminal_runs_interactive_ssh_on_its_own_connection(self):
+        # A session multiplexed over the ControlMaster never sees window
+        # resizes, so interactive terminals get their own connection.
         argv = shlex.split(self.ck.host_shell_command("dev02"))
         self.assertEqual(argv[:2], ["env", "TERM=xterm-256color"])
         self.assertIn("-tt", argv)
         self.assertEqual(argv[-1], "dev02")
-        self.assertTrue(any(a.startswith("ControlPath=") for a in argv))
+        self.assertIn("ControlPath=none", argv)
+
+    def test_background_streams_keep_the_shared_master(self):
+        argv = self.ck.ssh_cmd("dev02")
+        self.assertIn("-T", argv)
+        self.assertTrue(any(a.startswith("ControlPath=") and a != "ControlPath=none" for a in argv))
 
     def test_set_default_terminal_targets_the_workspace(self):
         calls = []
