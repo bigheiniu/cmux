@@ -320,6 +320,9 @@ def host_shell_command(host):
 
 
 FIND_MAX, FIND_WHY, FIND_QUERY_MAX, FIND_TIMEOUT = 8, 80, 200, 180
+# macOS notifications for sessions that need you; off unless COCKPIT_NOTIFY=1
+# (the sidebar still pins them under Needs you).
+NOTIFY = os.environ.get("COCKPIT_NOTIFY") == "1"
 # A dedicated Claude (Sonnet) tmux session on the host that answers "Ask Claude"
 # session searches; started on first use.
 FIND_SESSION = os.environ.get("COCKPIT_FIND_SESSION", "bmux-find")
@@ -2316,7 +2319,7 @@ def cmd_feeder(a):
             if keep != dis:
                 st["dismissed"] = keep
                 save_state(host, tab, st)
-        if tree_data and live_tree and tree.online():
+        if NOTIFY and tree_data and live_tree and tree.online():
             surface_of = {st["sessions"][l]: leaf_surface(rt, l) for l in leaves(st["tree"]) if st["sessions"].get(l)}
             ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
             notifier.update(tree_data.get("agents") or {}, st.get("dismissed") or {},
