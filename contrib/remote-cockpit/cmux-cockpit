@@ -356,6 +356,67 @@ def parse_find_result(res, req_id, known):
     return out
 
 
+# ---------------------------------------------------------------- docs ----
+# The Docs tab lists what agents published (Ephy / HTMLBin / Pippin), read from
+# the host's als index (~/workspace/artifact-index, ~/.artifacts/index.db).
+DOC_HOSTS = ("ephy.amazon.dev", "pippin.amazon.dev", "htmlbin.beta.harmony.a2z.com")
+DOC_SYSTEM_GLYPH = {"ephy": "E", "ephy-site": "S", "htmlbin": "H", "pippin": "P"}
+
+
+def doc_url_ok(url):
+    """Only https links on the known publishing hosts are opened."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return u.scheme == "https" and (u.hostname or "") in DOC_HOSTS
+
+
+def docs_rows(docs, now):
+    """Rows for the Docs tab: project folders, topic folders, then docs, each
+    level newest first. Every row carries its ancestor folders (`anc`)."""
+    projects = {}
+    for d in docs or []:
+        if not isinstance(d, dict) or not doc_url_ok(d.get("url")):
+            continue
+        projects.setdefault(d.get("project") or "misc", {}).setdefault(d.get("cluster") or "-", []).append(d)
+    newest = lambda ds: max(int(x.get("ts") or 0) for x in ds)
+    rows = []
+    for proj, topics in sorted(projects.items(), key=lambda kv: -max(newest(v) for v in kv[1].values())):
+        ppath = "d:" + proj
+        rows.append({"id": ppath, "kind": "folder", "path": ppath, "name": proj, "level": 0, "anc": [],
+                     "count": sum(len(v) for v in topics.values())})
+        for topic, ds in sorted(topics.items(), key=lambda kv: -newest(kv[1])):
+            tpath = ppath + "/" + topic
+            rows.append({"id": tpath, "kind": "folder", "path": tpath, "name": topic, "level": 1,
+                         "anc": [ppath], "count": len(ds)})
+            for d in sorted(ds, key=lambda x: -int(x.get("ts") or 0)):
+                rows.append({"id": "doc:" + str(d.get("key") or d["url"]), "kind": "doc", "level": 2,
+                             "anc": [ppath, tpath], "name": d.get("title") or d["url"], "url": d["url"],
+                             "glyph": DOC_SYSTEM_GLYPH.get(d.get("system"), "?"), "tmux": d.get("tmux") or "",
+                             "summary": d.get("summary") or "", "tags": d.get("tags") or "",
+                             "age": age(max(0, now - int(d.get("ts") or now)))})
+    return rows
+
+
+def open_doc(host, tab, url):
+    """Open a published doc as a browser tab in the cockpit's focused pane."""
+    if not doc_url_ok(url):
+        return False
+    rt = runtime_dir(host, tab)
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    if not ws:
+        return False
+    res = cmux_rpc_json("pane.list", {"workspace_id": ws}) or {}
+    panes = res.get("panes") or []
+    pane = next((p for p in panes if p.get("focused")), panes[0] if panes else None)
+    if not pane:
+        return False
+    return cmux_rpc_json("surface.create", {"workspace_id": ws, "pane_id": pane["id"], "type": "browser",
+                                            "url": url, "focus": True}) is not None
+
+
 def set_default_terminal(ws, host):
     """Make the tab bar's new-terminal button in workspace `ws` open the host."""
     return cmux_rpc_json("workspace.set_default_terminal_command",
@@ -2135,6 +2196,10 @@ def cmd_feeder(a):
         tree_data = json.loads((rt / "tree.json").read_text())
     except (OSError, ValueError):
         tree_data = None
+    try:
+        docs = json.loads((rt / "docs.json").read_text())  # sent only when the index changed
+    except (OSError, ValueError):
+        docs = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
     previews_out, previews_at = {}, 0.0
@@ -2176,7 +2241,7 @@ def cmd_feeder(a):
         elif verb == "refresh":  # header button: reload the tree and re-sync panes now
             tree.restart()
             reconcile(host, tab)
-        elif verb == "treeview" and arg in ("all", "recent", "hot"):
+        elif verb == "treeview" and arg in ("all", "recent", "hot", "docs"):
             st["treeView"] = arg
             save_state(host, tab, st)
         elif verb == "regroup":  # header button: file new sessions into folders now
@@ -2188,6 +2253,10 @@ def cmd_feeder(a):
                 threading.Thread(target=run_find, args=(q,), daemon=True).start()
         elif verb == "findclear":
             find_state.clear()
+        elif verb == "opendoc":  # Docs tab: open the page as a browser tab in the focused pane
+            open_doc(host, tab, arg)
+        elif verb == "openext" and doc_url_ok(arg):  # Docs tab: open in the default browser
+            subprocess.run(["open", arg], check=False)
         elif verb == "put" and arg:
             auto_place(host, tab, arg)
         elif verb == "putin":  # putin:<leaf or #N>:<name>
@@ -2287,6 +2356,12 @@ def cmd_feeder(a):
             try:
                 tree_data = tree.q.get_nowait()
                 live_tree = True
+                if isinstance(tree_data, dict) and "docs" in tree_data:
+                    docs = tree_data["docs"]
+                    try:
+                        (rt / "docs.json").write_text(json.dumps(docs, ensure_ascii=False))
+                    except OSError:
+                        pass
             except queue.Empty:
                 break
         while True:
@@ -2376,6 +2451,7 @@ def cmd_feeder(a):
                        "surface": leaf_surface(rt, l)}
                       for i, l in enumerate(leaves(st["tree"]))],
             "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
+            "rowsDocs": docs_rows(docs, now), "hasDocs": docs is not None,
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
             "fontScale": font["scale"],
@@ -2633,6 +2709,51 @@ def find_answer(sess):
                        capture_output=True, text=True)
     return parse_find_screen(r.stdout) if r.returncode == 0 else None
 
+ALS_HOME = os.path.join(HOME, "workspace", "artifact-index")
+ALS_DB = os.path.join(os.environ.get("ARTIFACT_INDEX_HOME", os.path.join(HOME, ".artifacts")), "index.db")
+DOCS_MAX = 400
+
+def load_docs():
+    """The newest published artifacts from the als index, read-only; None when
+    there is no index. Project falls back like `als`: folder, then cwd."""
+    import sqlite3
+    if not os.path.exists(ALS_DB):
+        return None
+    project_of_cwd = lambda cwd: None
+    try:
+        sys.path.insert(0, ALS_HOME)
+        import store as als_store
+        project_of_cwd = als_store.project_of_cwd
+    except Exception:
+        pass
+    finally:
+        if sys.path and sys.path[0] == ALS_HOME:
+            sys.path.pop(0)
+    db = sqlite3.connect("file:" + ALS_DB + "?mode=ro", uri=True, timeout=5)
+    try:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT key, system, url, title, raw_title, summary, tags, project, folder, cluster, "
+                          "cwd, tmux, created, updated FROM artifacts WHERE gone=0 "
+                          "ORDER BY COALESCE(updated, created) DESC LIMIT ?", (DOCS_MAX,)).fetchall()
+    finally:
+        db.close()
+    out = []
+    for r in rows:
+        try:
+            tags = " ".join(json.loads(r["tags"] or "[]"))
+        except (ValueError, TypeError):
+            tags = str(r["tags"] or "")
+        try:
+            proj = r["project"] or r["folder"] or project_of_cwd(r["cwd"] or "") or "misc"
+        except Exception:
+            proj = r["project"] or r["folder"] or "misc"
+        out.append({"key": r["key"], "system": r["system"], "url": r["url"],
+                    "title": (r["title"] or r["raw_title"] or r["url"] or "")[:120],
+                    "summary": (r["summary"] or "")[:160], "tags": tags[:120], "project": proj,
+                    "cluster": r["cluster"] or "-", "tmux": r["tmux"] or "",
+                    "ts": int(r["updated"] or r["created"] or 0)})
+    return out
+
 def tree_loop(script, find_sess=None):
     agents = Agents()
     previews = Previews()
@@ -2649,6 +2770,7 @@ def tree_loop(script, find_sess=None):
     hot_conf = os.path.join(os.path.dirname(script), "tmux-hot.conf")  # Hot view, written by the tls agent
     groups, conf_m = [], None
     hot_groups, hot_m = [], None
+    docs_sig, docs_at = None, 0
     while True:
         try:
             m = os.stat(hot_conf).st_mtime
@@ -2698,8 +2820,17 @@ def tree_loop(script, find_sess=None):
                 find = find_answer(find_sess)
             except Exception:
                 find = None
-        emit({"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag, "previews": pv,
-              "opened": opened, "hot": hot, "hot_at": int(hot_m or 0), "find": find})
+        msg = {"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag, "previews": pv,
+               "opened": opened, "hot": hot, "hot_at": int(hot_m or 0), "find": find}
+        if time.time() - docs_at > 30:  # the als maintainer runs every 10 min
+            docs_at = time.time()
+            try:
+                sig = tuple(os.stat(p).st_mtime for p in (ALS_DB, ALS_DB + "-wal") if os.path.exists(p))
+                if sig != docs_sig:
+                    msg["docs"], docs_sig = load_docs(), sig  # only when it changed: it is large
+            except Exception:
+                pass
+        emit(msg)
         time.sleep(3)
 
 TS = re.compile(rb'"timestamp":"([^"]+)"')

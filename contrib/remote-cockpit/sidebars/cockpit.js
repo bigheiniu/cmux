@@ -34,7 +34,10 @@ function toggleFolder(path) {
   send("setopen:" + JSON.stringify(Array.from(next)));
 }
 function setAllFolders(open) {
-  const next = new Set(open ? (feed()?.rows ?? []).filter((r) => r.kind === "folder").map((r) => r.path) : []);
+  // Only the showing tab's folders: the Docs tab's fold state is kept apart.
+  const here = (tabRows() ?? []).filter((r) => r.kind === "folder" && !r.pinned).map((r) => r.path);
+  const next = new Set(openSet());
+  for (const p of here) open ? next.add(p) : next.delete(p);
   setOpenLocal(next);
   send("setopen:" + JSON.stringify(Array.from(next)));
 }
@@ -46,12 +49,16 @@ const PINNED = "\u2605"; // the "Needs you" folder: always open, not a drop targ
 const RECENT = "\u25f7"; // "Recent": sessions opened in the last 24h; always open, not a drop target
 const AGENT_GLYPH = { working: "\u25D0", waiting: "\u25C6", done: "\u2713" };
 const AGENT_COLOR = { working: "#5A8DEE", waiting: "orange", done: "green" };
+const DOC_COLOR = { E: "#5A8DEE", S: "#30B0C7", H: "orange", P: "#AF52DE" };
+const docHelp = (row) =>
+  [row.name, row.summary, row.tags && `# ${row.tags}`, row.tmux && `from tmux ${row.tmux}`, row.url].filter(Boolean).join("\n");
 const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
 // Tree tabs: Recent (by time), Hot (last 48h by topic, grouped by the tls
 // agent), All (the tmux-groups.conf folders). Switching is local and instant.
 const [tabLocal, setTabLocal] = signal(null);
 const treeTab = () => tabLocal() ?? feed()?.treeView ?? "all";
-const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
+const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot", docs: "rowsDocs" };
+const onDocs = () => treeTab() === "docs";
 const tabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
 const allRows = computed(() => {
   let rows = tabRows() ?? [];
@@ -82,11 +89,24 @@ const fuzzy = (q, name) => {
   }
   return true;
 };
-// Search covers every session (the All tab's rows), whichever tab is showing.
+// Search covers every session (the All tab's rows), whichever tab is showing;
+// on the Docs tab it covers the docs instead: every word must appear in the
+// title, summary, tags, link, source tmux session, project or topic.
 const everyRow = pick(() => feed()?.rows);
+const docRows = pick(() => feed()?.rowsDocs);
+const docMatches = (q) => {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const names = new Map((docRows() ?? []).filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
+  return (docRows() ?? []).filter((r) => {
+    if (r.kind !== "doc") return false;
+    const hay = [r.name, r.summary, r.tags, r.url, r.tmux, ...(r.anc ?? []).map((a) => names.get(a))].join(" ").toLowerCase();
+    return words.every((w) => hay.includes(w)) || fuzzy(q, r.name);
+  }).map((r) => ({ ...r, level: 0, anc: [] }));
+};
 const matches = computed(() => {
   const q = query().trim();
   if (!q) return null;
+  if (onDocs()) return docMatches(q);
   const seen = new Set();
   return (everyRow() ?? []).filter((r) => {
     if (r.kind !== "session" || seen.has(r.name) || !fuzzy(q, r.name)) return false;
@@ -110,7 +130,7 @@ const [selKey, setSelKey] = signal(null);
 const [navActive, setNavActive] = signal(false);
 const findFeed = pick(() => feed()?.find);
 const navItems = computed(() => {
-  if (!query().trim()) {
+  if (!query().trim() || onDocs()) {
     return visibleRows().map((r) => ({ key: "l:" + r.id, row: r }));
   }
   const items = (findFeed()?.matches ?? []).map((m) => ({ key: "c:" + m.session, row: { kind: "session", name: m.session } }));
@@ -136,6 +156,10 @@ function resetNav() {
   setNavActive(false);
 }
 function activate(row) {
+  if (row.kind === "doc") {
+    send(`opendoc:${row.url}`);
+    return true;
+  }
   if (row.kind === "session") {
     send(`put:${row.name}`);
     return true;
@@ -147,7 +171,7 @@ function search() {
   return HStack({ spacing: 4 }, [
     Image("magnifyingglass").font(fs(10)).secondary(),
     TextField(() => query(), {
-      placeholder: "Find session (Tab: ask Claude)",
+      placeholder: "Find (Tab: ask Claude)",
       autofocus: false,
       focusTarget: true,
       onEdit: (v) => {
@@ -157,7 +181,7 @@ function search() {
       onKey: (k) => {
         const items = navItems();
         if (k === "tab") {
-          if (query().trim()) send("find:" + query().trim());
+          if (query().trim() && !onDocs()) send("find:" + query().trim());
           return;
         }
         if (!items.length) return;
@@ -171,7 +195,7 @@ function search() {
         const items = navItems();
         const item = (navActive() || query().trim()) && items.length ? items[selIndex()] : null;
         if (!item) {
-          if (query().trim()) send("find:" + query().trim());
+          if (query().trim() && !onDocs()) send("find:" + query().trim());
           return;
         }
         if (activate(item.row)) {
@@ -189,6 +213,7 @@ function search() {
 // Ask Claude: the query goes to a Claude session on the host, which ranks
 // sessions by what they are about (cwd and recent output), not only by name.
 const askItems = computed(() => {
+  if (onDocs()) return []; // Claude ranks sessions, not docs
   const q = query().trim();
   const f = findFeed();
   const items = [];
@@ -377,6 +402,7 @@ function treeRowBody(r) {
       const row = r();
       if (row.kind === "folder" && row.pinned) return row.path === RECENT ? "\u25f7" : "\u2605";
       if (row.kind === "folder" || row.kind === "more") return openSet().has(row.path) ? "\u25be" : "\u25b8";
+      if (row.kind === "doc") return row.glyph ?? "";
       return "";
     })
       .font(fs(9))
@@ -384,6 +410,7 @@ function treeRowBody(r) {
       .color(() => {
         const row = r();
         if (row.pinned) return row.path === RECENT ? "#30B0C7" : "orange";
+        if (row.kind === "doc") return DOC_COLOR[row.glyph] ?? "secondary";
         return "secondary";
       }),
     Text(() => r().name)
@@ -448,10 +475,11 @@ function treeRowBody(r) {
     .hoverBackground("#8882")
     .cursor("pointer")
     .fixed(() => r().kind !== "session")
-    .help(() => (previews() ?? {})[r().name] || "")
+    .help(() => (r().kind === "doc" ? docHelp(r()) : (previews() ?? {})[r().name] || ""))
     .onTap(() => {
       const row = r();
-      if (row.kind === "more") toggleFolder(row.path);
+      if (row.kind === "doc") send(`opendoc:${row.url}`);
+      else if (row.kind === "more") toggleFolder(row.path);
       else if (row.kind === "folder") {
         if (!row.pinned) toggleFolder(row.path);
       } else send(`put:${row.name}`);
@@ -460,6 +488,13 @@ function treeRowBody(r) {
       // Row keys encode the kind, so the menu shape can be fixed per row.
       r().kind === "folder"
         ? [Button("Expand all", () => setAllFolders(true)), Button("Collapse all", () => setAllFolders(false))]
+        : r().kind === "doc"
+        ? [
+            Button("Open in a bmux tab", () => send(`opendoc:${r().url}`)),
+            Button("Open in default browser", () => send(`openext:${r().url}`)),
+            Button("Copy link", () => clipboard.write(r().url)),
+            ...(r().tmux ? [Divider(), Button(`Go to tmux session ${r().tmux}`, () => send(`put:${r().tmux}`))] : []),
+          ]
         : [
             Button("Split right with it", () => send(`splitwith:right:${r().name}`)),
             Button("Split down with it", () => send(`splitwith:down:${r().name}`)),
@@ -578,6 +613,7 @@ function tabs() {
     tab("recent", "Recent", "Sessions you opened in the last 24h, most recent first"),
     tab("hot", "Hot", "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)"),
     tab("all", "All", "All folders (tmux-groups.conf)"),
+    tab("docs", "Docs", "Pages your agents published (Ephy / Pippin / HTMLBin), by project and topic, from the host's als index"),
     Spacer(),
     Image("sparkles.rectangle.stack").font(fs(11)).secondary().cursor("pointer")
       .help(() => feed()?.regroup || "Regroup Hot: ask the tls agent to group the last 48h by topic")
