@@ -1167,7 +1167,7 @@ struct CmuxSurfaceTabBarButton: Codable, Sendable, Hashable, Identifiable {
             switch action {
             case .builtIn(let builtIn):
                 return builtIn.bonsplitAction ?? .custom(id)
-            case .command, .text, .agent, .workspaceCommand, .workspace, .setting, .actionReference:
+            case .command, .text, .agent, .workspaceCommand, .workspace, .setting, .sidebarEmit, .actionReference:
                 return .custom(id)
             }
         }()

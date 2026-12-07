@@ -14,6 +14,8 @@
 #   CMUX_DEV_APP_NAME        name shown in the Dock, menu bar and Spotlight (default: bmux)
 #   CMUX_DEV_CONFIG          Release (default: optimized, light on CPU) or Debug (faster to build)
 #   CMUX_DEV_ARCHS           architectures to build (default: this Mac's, e.g. arm64; "universal" = both)
+#   CMUX_DEV_FAST            1 (default): incremental Release compile, no dSYM, compilation cache; 0 = shipping settings
+#   CMUX_DEV_FOREGROUND_BUILD 1: build at full speed instead of background QoS
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,6 +29,12 @@ export CMUX_DEV_BACKEND_MODE=local
 _archs="${CMUX_DEV_ARCHS:-$(uname -m)}"
 if [[ "$_archs" != universal ]]; then
   export CMUX_XCODEBUILD_EXTRA_SETTINGS="${CMUX_XCODEBUILD_EXTRA_SETTINGS:+$CMUX_XCODEBUILD_EXTRA_SETTINGS }ARCHS=$_archs ONLY_ACTIVE_ARCH=YES"
+fi
+# Fast local Release (CMUX_DEV_FAST=0 for the shipping settings): incremental
+# compilation recompiles only changed files instead of the whole module (still -O),
+# no dSYM step, and Xcode's compilation cache.
+if [[ "${CMUX_DEV_FAST:-1}" == 1 ]]; then
+  export CMUX_XCODEBUILD_EXTRA_SETTINGS="${CMUX_XCODEBUILD_EXTRA_SETTINGS:+$CMUX_XCODEBUILD_EXTRA_SETTINGS }SWIFT_COMPILATION_MODE=incremental DEBUG_INFORMATION_FORMAT=dwarf COMPILATION_CACHE_ENABLE_CACHING=YES"
 fi
 export CMUX_DEV_SKIP_AUTH="${CMUX_DEV_SKIP_AUTH:-1}"
 export CMUX_DEV_SIGN_IDENTITY="${CMUX_DEV_SIGN_IDENTITY:-Floe Local Signing}"
