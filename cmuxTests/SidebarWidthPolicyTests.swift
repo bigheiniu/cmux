@@ -49,6 +49,21 @@ struct SidebarWidthPolicyTests {
     }
 
     @Test
+    func draggingTheSidebarDividerPastHalfTheMinimumHidesTheSidebar() {
+        // Like VS Code: past half the minimum width the sidebar closes and
+        // keeps the width it had when the drag began, for when it reopens.
+        let hidden = ContentView.sidebarDividerDrag(startWidth: 300, translation: -200, minimumWidth: 240, maximumWidth: 600)
+        #expect(!hidden.visible)
+        #expect(abs(hidden.width - 300) <= 0.001)
+        let clamped = ContentView.sidebarDividerDrag(startWidth: 300, translation: -100, minimumWidth: 240, maximumWidth: 600)
+        #expect(clamped.visible)
+        #expect(abs(clamped.width - 240) <= 0.001)
+        let wider = ContentView.sidebarDividerDrag(startWidth: 300, translation: 100, minimumWidth: 240, maximumWidth: 600)
+        #expect(wider.visible)
+        #expect(abs(wider.width - 400) <= 0.001)
+    }
+
+    @Test
     func sessionPersistenceReadsConfiguredMinimumSidebarWidth() {
         let suiteName = "SidebarWidthPolicyTests.minimumSidebarWidth.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
