@@ -587,6 +587,10 @@ class FindScreen(Base):
         exec(src[i:j], ns)
         return ns["parse_find_screen"](text)
 
+    def test_accepts_doc_keys(self):
+        a = self.parse("BMUXFIND abcd1234 1 ephy:rynpCGbKM3ET - funnel board\nBMUXFIND abcd1234 END\n")
+        self.assertEqual(a["matches"][0]["session"], "ephy:rynpCGbKM3ET")
+
     def test_reads_latest_complete_answer_in_rank_order(self):
         screen = "\n".join([
             "> [bmux find] ... `BMUXFIND 0123abcd <rank> <session name> - <why>`, then `BMUXFIND 0123abcd END` (just",
@@ -638,6 +642,19 @@ class Docs(Base):
         self.assertEqual(max(int(r["id"].split(":")[-1]) for r in kept), 399)  # newest kept
         self.assertLess(len(kept), 400)
         self.assertEqual(feed["dropped"], 400 - len(kept))
+
+    def test_docs_feed_has_a_revision_that_follows_its_rows(self):
+        a = self.ck.docs_feed(self.DOCS, now=400)
+        self.assertEqual(a["rev"], self.ck.docs_feed(self.DOCS, now=400)["rev"])
+        self.assertNotEqual(a["rev"], self.ck.docs_feed(self.DOCS[:2], now=400)["rev"])
+        doc = next(r for r in a["rows"] if r["kind"] == "doc")
+        self.assertIsInstance(doc["ts"], int)  # the sidebar ranks search results by recency
+
+    def test_doc_find_results_keep_known_docs_only(self):
+        res = {"id": "abcd1234", "matches": [{"session": "ephy:b", "why": "board"},
+                                             {"session": "ephy:zzz", "why": "made up"}]}
+        got = self.ck.parse_find_result(res, "abcd1234", {"ephy:a", "ephy:b"})
+        self.assertEqual(got, [{"session": "ephy:b", "why": "board"}])
 
     def test_docs_feed_without_an_index_says_so(self):
         self.assertEqual(self.ck.docs_feed(None, now=1)["rows"], [])
