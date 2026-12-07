@@ -13,6 +13,7 @@
 #                            only replaces an app with this tag's bundle id; empty = off)
 #   CMUX_DEV_APP_NAME        name shown in the Dock, menu bar and Spotlight (default: bmux)
 #   CMUX_DEV_CONFIG          Release (default: optimized, light on CPU) or Debug (faster to build)
+#   CMUX_DEV_ARCHS           architectures to build (default: this Mac's, e.g. arm64; "universal" = both)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +23,11 @@ ZIG_DIR="$HOME/.local/zig/zig-aarch64-macos-0.16.0"
 [[ -d "$ZIG_DIR" ]] && export PATH="$PATH:$ZIG_DIR"  # append: reload.sh installs CLI helpers into the first writable PATH dir
 
 export CMUX_DEV_BACKEND_MODE=local
+# One architecture is about half the compile time of a universal build.
+_archs="${CMUX_DEV_ARCHS:-$(uname -m)}"
+if [[ "$_archs" != universal ]]; then
+  export CMUX_XCODEBUILD_EXTRA_SETTINGS="${CMUX_XCODEBUILD_EXTRA_SETTINGS:+$CMUX_XCODEBUILD_EXTRA_SETTINGS }ARCHS=$_archs ONLY_ACTIVE_ARCH=YES"
+fi
 export CMUX_DEV_SKIP_AUTH="${CMUX_DEV_SKIP_AUTH:-1}"
 export CMUX_DEV_SIGN_IDENTITY="${CMUX_DEV_SIGN_IDENTITY:-Floe Local Signing}"
 TAG="${CMUX_TAG:-yc}"

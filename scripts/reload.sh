@@ -1699,6 +1699,15 @@ fi
 if [[ "${CMUX_SKIP_ZIG_BUILD:-}" == "1" ]]; then
   XCODEBUILD_ARGS+=(CMUX_SKIP_ZIG_BUILD=1)
 fi
+# Extra build settings for local loops, e.g. "ARCHS=arm64 ONLY_ACTIVE_ARCH=YES"
+# (space-separated KEY=VALUE; values cannot contain spaces).
+if [[ -n "${CMUX_XCODEBUILD_EXTRA_SETTINGS:-}" ]]; then
+  read -r -a _cmux_extra_settings <<<"$CMUX_XCODEBUILD_EXTRA_SETTINGS"
+  for _setting in "${_cmux_extra_settings[@]}"; do
+    [[ "$_setting" == *=* ]] || { echo "error: CMUX_XCODEBUILD_EXTRA_SETTINGS entry '$_setting' is not KEY=VALUE" >&2; exit 1; }
+  done
+  XCODEBUILD_ARGS+=("${_cmux_extra_settings[@]}")
+fi
 SWIFT_OTHER_FLAGS='$(inherited)'
 if [[ "$SWIFT_FRONTEND_WORKAROUND" -eq 1 || "${CMUX_SWIFT_FRONTEND_WORKAROUND:-}" == "1" || "${CMUX_SWIFT_DISABLE_GLOBAL_ISEL:-}" == "1" ]]; then
   SWIFT_FRONTEND_WORKAROUND_EFFECTIVE=1
