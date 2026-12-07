@@ -58,15 +58,31 @@ const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
 // Tree tabs: Recent (by time), Hot (last 48h by topic, grouped by the tls
 // agent), All (the tmux-groups.conf folders). Switching is local and instant.
 const [tabLocal, setTabLocal] = signal(null);
-const treeTab = () => tabLocal() ?? feed()?.treeView ?? "all";
+const treeTab = () => {
+  const t = tabLocal() ?? feed()?.treeView ?? "all";
+  return t === "docs" ? "all" : t; // Docs used to be a tab; it is its own mode now
+};
+// Two modes: tmux sessions, or Docs (what agents published). The header's
+// buttons switch, and so does a cmux.json shortcut that emits "mode:toggle";
+// the feeder keeps the mode, a click shows at once.
+const [modeOverride, setModeOverride] = signal(null);
+const sidebarMode = () => {
+  const real = feed()?.mode ?? "sessions";
+  if (modeOverride() !== null && modeOverride() === real) setModeOverride(null); // caught up
+  return modeOverride() ?? real;
+};
+function setMode(m) {
+  setModeOverride(m);
+  send("mode:" + m);
+}
 const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
-const onDocs = () => treeTab() === "docs";
+const onDocs = () => sidebarMode() === "docs";
 const docRows = pick(() => docsFeed()?.rows);
 const sessionTabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
 const tabRows = computed(() => (onDocs() ? docRows() : sessionTabRows()));
 const allRows = computed(() => {
   let rows = tabRows() ?? [];
-  if (treeTab() !== "all") return rows; // refiling by drag only makes sense in the folder tree
+  if (onDocs() || treeTab() !== "all") return rows; // refiling by drag only makes sense in the folder tree
   const moves = pendingMoves();
   const names = Object.keys(moves);
   if (!names.length) return rows;
@@ -323,11 +339,26 @@ const ARRANGE = [
   Button("rows    1/2", () => send("layout:rows")),
 ];
 
+function modeButton(m, icon, hint) {
+  return Image(icon)
+    .font(fs(11))
+    .color(() => (sidebarMode() === m ? "accent" : "secondary"))
+    .padding(3)
+    .background(() => (sidebarMode() === m ? "#5A8DEE26" : null))
+    .cornerRadius(4)
+    .cursor("pointer")
+    .fixedSize()
+    .help(hint)
+    .onTap(() => setMode(m));
+}
+
 function header() {
   return HStack({ spacing: 6 }, [
     Circle({ size: 7 }).fill(() => (feed()?.online ? "#30D158" : "orange")),
     Text(() => feed()?.host ?? "cockpit").font(fs(13)).weight("semibold").lineLimit(1),
     Spacer(),
+    modeButton("sessions", "terminal", "tmux sessions"),
+    modeButton("docs", "doc.text", "Docs: pages your agents published"),
     Image("arrow.clockwise").font(fs(11)).secondary().cursor("pointer").fixedSize()
       .help("Refresh: reload the session tree now and re-sync the panes")
       .onTap(() => send("refresh")),
@@ -612,13 +643,29 @@ function tabs() {
         setTabLocal(id);
         send(`treeview:${id}`);
       });
+  const TABS = [
+    { id: "recent", label: "Recent", hint: "Sessions you opened in the last 24h, most recent first" },
+    { id: "hot", label: "Hot", hint: "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)" },
+    { id: "all", label: "All", hint: "All folders (tmux-groups.conf)" },
+  ];
   return HStack({ spacing: 2 }, [
-    tab("recent", "Recent", "Sessions you opened in the last 24h, most recent first"),
-    tab("hot", "Hot", "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)"),
-    tab("all", "All", "All folders (tmux-groups.conf)"),
-    tab("docs", "Docs", "Pages your agents published (Ephy / Pippin / HTMLBin), by project and topic, from the host's als index"),
+    ForEach({ items: () => (onDocs() ? [] : TABS), key: (t) => t.id }, (t) => tab(t().id, t().label, t().hint)),
+    Text(() => {
+      if (!onDocs()) return "";
+      const d = docsFeed();
+      if (!d) return "DOCS";
+      if (!d.has) return "DOCS \u00b7 no als index on the host";
+      const n = (d.rows ?? []).filter((r) => r.kind === "doc").length;
+      return `DOCS \u00b7 ${n}${d.dropped ? ` (+${d.dropped} older)` : ""}`;
+    })
+      .font(fs(10))
+      .weight("semibold")
+      .secondary()
+      .lineLimit(1)
+      .paddingHorizontal(2)
+      .help("Pages your agents published (Ephy / Pippin / HTMLBin), by project and topic, from the host's als index"),
     Spacer(),
-    Image("sparkles.rectangle.stack").font(fs(11)).secondary().cursor("pointer")
+    Image(() => (onDocs() ? "" : "sparkles.rectangle.stack")).font(fs(11)).secondary().cursor("pointer")
       .help(() => feed()?.regroup || "Regroup Hot: ask the tls agent to group the last 48h by topic")
       .onTap(() => {
         setTabLocal("hot");

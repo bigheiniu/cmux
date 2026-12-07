@@ -2270,6 +2270,9 @@ def cmd_feeder(a):
         elif verb == "treeview" and arg in ("all", "recent", "hot", "docs"):
             st["treeView"] = arg
             save_state(host, tab, st)
+        elif verb == "mode" and arg in ("sessions", "docs", "toggle"):  # sidebar mode: tmux sessions or Docs
+            st["mode"] = ("sessions" if st.get("mode") == "docs" else "docs") if arg == "toggle" else arg
+            save_state(host, tab, st)
         elif verb == "regroup":  # header button: file new sessions into folders now
             if not regroup_state.get("running"):
                 threading.Thread(target=run_regroup, daemon=True).start()
@@ -2479,6 +2482,7 @@ def cmd_feeder(a):
             "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
+            "mode": st.get("mode") or "sessions",
             "fontScale": font["scale"],
             "open": st["open"],
             "view": st["view"],
