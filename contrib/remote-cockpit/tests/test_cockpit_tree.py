@@ -624,6 +624,27 @@ class Docs(Base):
         self.assertEqual(board["anc"], ["d:hub", "d:hub/boards"])
         self.assertEqual(rows[0]["count"], 2)
 
+    def test_docs_feed_fits_its_byte_budget_by_dropping_the_oldest(self):
+        many = [dict(self.DOCS[0], key=f"ephy:{i}", url=f"https://ephy.amazon.dev/{i}/x",
+                     title="\u6807\u9898" * 60, summary="\u6458\u8981" * 80, ts=i) for i in range(400)]
+        feed = self.ck.docs_feed(many, now=1000, budget=60_000)
+        self.assertLessEqual(self.ck.feed_bytes(feed), 60_000)
+        kept = [r for r in feed["rows"] if r["kind"] == "doc"]
+        self.assertTrue(kept)
+        self.assertEqual(max(int(r["id"].split(":")[-1]) for r in kept), 399)  # newest kept
+        self.assertLess(len(kept), 400)
+        self.assertEqual(feed["dropped"], 400 - len(kept))
+
+    def test_docs_feed_without_an_index_says_so(self):
+        self.assertEqual(self.ck.docs_feed(None, now=1)["rows"], [])
+        self.assertFalse(self.ck.docs_feed(None, now=1)["has"])
+        self.assertTrue(self.ck.docs_feed([], now=1)["has"])
+
+    def test_feed_bytes_counts_like_cmux(self):
+        # cmux measures JSONSerialization output: UTF-8, with "/" escaped.
+        self.assertEqual(self.ck.feed_bytes({"u": "a/b"}), len('{"u":"a\\/b"}'))
+        self.assertEqual(self.ck.feed_bytes({"t": "\u4e2d"}), len('{"t":""}') + 3)
+
     def test_doc_urls_must_be_https_on_known_hosts(self):
         ok = self.ck.doc_url_ok
         self.assertTrue(ok("https://ephy.amazon.dev/a/x"))
