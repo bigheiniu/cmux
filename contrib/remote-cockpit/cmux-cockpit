@@ -400,6 +400,29 @@ def docs_rows(docs, now):
     return rows
 
 
+DOCS_FEED_KEY = "cockpit-docs"  # its own feed value: cmux caps each value at 512KB
+DOCS_FEED_BUDGET = 400_000
+
+
+def feed_bytes(value):
+    """Size of `value` as cmux measures a feed value (JSONSerialization: UTF-8, "/" escaped)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("/", "\\/").encode())
+
+
+def docs_feed(docs, now, budget=DOCS_FEED_BUDGET):
+    """The Docs tab feed: rows, whether the host has an index, and how many of
+    the oldest docs were left out to stay under `budget` bytes."""
+    if docs is None:
+        return {"has": False, "rows": [], "dropped": 0}
+    docs = sorted((d for d in docs if isinstance(d, dict)), key=lambda d: -int(d.get("ts") or 0))
+    keep = len(docs)
+    while True:
+        feed = {"has": True, "rows": docs_rows(docs[:keep], now), "dropped": len(docs) - keep}
+        if keep == 0 or feed_bytes(feed) <= budget:
+            return feed
+        keep = int(keep * 0.85)
+
+
 def open_doc(host, tab, url):
     """Open a published doc as a browser tab in the cockpit's focused pane."""
     if not doc_url_ok(url):
@@ -2201,6 +2224,7 @@ def cmd_feeder(a):
     except (OSError, ValueError):
         docs = None
     stats_data, last_sent, last_push, failures, last_reconcile = None, None, 0.0, 0, 0.0
+    docs_sent, docs_push = None, 0.0
     dead_since, last_rebuild, last_alive_check = 0.0, 0.0, 0.0
     previews_out, previews_at = {}, 0.0
     bundle = app_bundle_id()
@@ -2451,7 +2475,6 @@ def cmd_feeder(a):
                        "surface": leaf_surface(rt, l)}
                       for i, l in enumerate(leaves(st["tree"]))],
             "rows": tabs["all"], "rowsRecent": tabs["recent"], "rowsHot": tabs["hot"],
-            "rowsDocs": docs_rows(docs, now), "hasDocs": docs is not None,
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
             "fontScale": font["scale"],
@@ -2464,6 +2487,10 @@ def cmd_feeder(a):
                       for v in st["views"]],
             "stats": quantize(stats_feed(stats_data, stats.online(30))),
         }
+        dfeed = docs_feed(docs, now)
+        if dfeed != docs_sent or time.time() - docs_push > 60:
+            if cmux_rpc("sidebar.feed.set", {"key": DOCS_FEED_KEY, "value": dfeed}):
+                docs_sent, docs_push = dfeed, time.time()
         # Push on change, and every 20s regardless so a relaunched cmux refills quickly.
         if feed != last_sent or time.time() - last_push > 20:
             if FEED_DEBUG:
@@ -2535,6 +2562,7 @@ def cmd_down(a):
         pass
     cmux_rpc("sidebar.statusbar.set", {"name": ""})
     cmux_rpc("sidebar.feed.clear", {"key": FEED_KEY})
+    cmux_rpc("sidebar.feed.clear", {"key": DOCS_FEED_KEY})
     print("status bar hidden; pick the normal sidebar again from the sidebar button's right-click menu")
 
 

@@ -6,6 +6,8 @@
 // Install: cmux-cockpit up copies this file to ~/.config/cmux/sidebars/.
 
 const feed = () => (data.feeds() ?? {}).cockpit;
+// The Docs tab's rows arrive in their own feed value (each value is size-capped).
+const docsFeed = () => (data.feeds() ?? {})["cockpit-docs"];
 // Text size follows cmux Settings > Sidebar > Sidebar Font Size (the feeder
 // reads it); light/dark and the theme are Settings > Themes.
 const scale = () => feed()?.fontScale ?? 1;
@@ -35,7 +37,7 @@ function toggleFolder(path) {
 }
 function setAllFolders(open) {
   // Only the showing tab's folders: the Docs tab's fold state is kept apart.
-  const here = (tabRows() ?? []).filter((r) => r.kind === "folder" && !r.pinned).map((r) => r.path);
+  const here = (tabRows() ?? []).filter((r) => (r.kind === "folder" && !r.pinned) || (!open && r.kind === "more")).map((r) => r.path);
   const next = new Set(openSet());
   for (const p of here) open ? next.add(p) : next.delete(p);
   setOpenLocal(next);
@@ -57,9 +59,11 @@ const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
 // agent), All (the tmux-groups.conf folders). Switching is local and instant.
 const [tabLocal, setTabLocal] = signal(null);
 const treeTab = () => tabLocal() ?? feed()?.treeView ?? "all";
-const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot", docs: "rowsDocs" };
+const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
 const onDocs = () => treeTab() === "docs";
-const tabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
+const docRows = pick(() => docsFeed()?.rows);
+const sessionTabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
+const tabRows = computed(() => (onDocs() ? docRows() : sessionTabRows()));
 const allRows = computed(() => {
   let rows = tabRows() ?? [];
   if (treeTab() !== "all") return rows; // refiling by drag only makes sense in the folder tree
@@ -93,7 +97,6 @@ const fuzzy = (q, name) => {
 // on the Docs tab it covers the docs instead: every word must appear in the
 // title, summary, tags, link, source tmux session, project or topic.
 const everyRow = pick(() => feed()?.rows);
-const docRows = pick(() => feed()?.rowsDocs);
 const docMatches = (q) => {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const names = new Map((docRows() ?? []).filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
