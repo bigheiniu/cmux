@@ -23,6 +23,16 @@ private struct SceneHoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+/// Set by `VSplit({ headers: true })` on a section's VStack: its first child
+/// stays on top and the rest scrolls below it, or is left out while collapsed.
+struct SceneHeadedSection: Equatable {
+    var collapsed: Bool
+}
+
+private struct SceneHeadedSectionKey: EnvironmentKey {
+    static let defaultValue: SceneHeadedSection? = nil
+}
+
 
 
 extension EnvironmentValues {
@@ -54,6 +64,12 @@ extension EnvironmentValues {
         set { self[SceneHoveredKey.self] = newValue }
     }
 
+    /// Meant for exactly one node (the section); its children get nil back.
+    var sceneHeadedSection: SceneHeadedSection? {
+        get { self[SceneHeadedSectionKey.self] }
+        set { self[SceneHeadedSectionKey.self] = newValue }
+    }
+
 }
 
 /// Renders one retained ``SceneNode`` by id.
@@ -78,6 +94,7 @@ private struct SceneNodeContent: View {
     @Environment(\.sceneStore) private var store
     @Environment(\.sceneEventSink) private var sink
     @Environment(\.sceneHovered) private var ancestorHovered
+    @Environment(\.sceneHeadedSection) private var headedSection
     @State private var lastTapAt: Date?
 
     var body: some View {
@@ -87,6 +104,7 @@ private struct SceneNodeContent: View {
             styled(content)
                 .contextMenu {
                     SceneNodeView(nodeId: menuId)
+                        .environment(\.sceneHeadedSection, nil)
                 }
         } else {
             styled(content)
@@ -101,7 +119,11 @@ private struct SceneNodeContent: View {
     private var content: some View {
         switch node.type {
         case "vstack":
-            VStack(alignment: dslHAlignment(node.string("alignment") ?? "leading"), spacing: spacing) { children }
+            if let headedSection {
+                headedVStack(collapsed: headedSection.collapsed)
+            } else {
+                VStack(alignment: dslHAlignment(node.string("alignment") ?? "leading"), spacing: spacing) { children }
+            }
         case "hstack":
             HStack(alignment: dslVAlignment(node.string("alignment")), spacing: spacing) { children }
         case "zstack":
@@ -175,11 +197,44 @@ private struct SceneNodeContent: View {
         node.double("spacing").map { CGFloat($0) }
     }
 
+    private var inlineChildIds: [String] {
+        // contextMenu children never render inline (see body).
+        node.children.filter { store?.node($0)?.type != "contextMenu" }
+    }
+
     @ViewBuilder
     private var children: some View {
-        // contextMenu children never render inline (see body).
-        ForEach(node.children.filter { store?.node($0)?.type != "contextMenu" }, id: \.self) { childId in
+        ForEach(inlineChildIds, id: \.self) { childId in
             SceneNodeView(nodeId: childId)
+                .environment(\.sceneHeadedSection, nil)
+        }
+    }
+
+    /// A VSplit section: the first child is a fixed header, the rest scrolls
+    /// under it and is left out while the section is collapsed.
+    @ViewBuilder
+    private func headedVStack(collapsed: Bool) -> some View {
+        let ids = inlineChildIds
+        let alignment = dslHAlignment(node.string("alignment") ?? "leading")
+        VStack(alignment: alignment, spacing: spacing) {
+            if let header = ids.first {
+                SceneNodeView(nodeId: header)
+                    .environment(\.sceneHeadedSection, nil)
+            }
+            if !collapsed, ids.count > 1 {
+                ScrollView {
+                    VStack(alignment: alignment, spacing: spacing) {
+                        ForEach(Array(ids.dropFirst()), id: \.self) { childId in
+                            SceneNodeView(nodeId: childId)
+                                .environment(\.sceneHeadedSection, nil)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
+                }
+                .scrollIndicators(.automatic)
+                // Rows that fit must not rubber-band (see SceneVSplitView).
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
     }
 

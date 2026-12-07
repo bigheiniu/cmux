@@ -632,7 +632,7 @@ const tree = () =>
   Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow);
 
 // Panes | tree as resizable sections (drag the divider; heights are remembered
-// under the VSplit id). Older cmux builds without VSplit get one column. The
+// under the VSplit id; drag a section nearly shut and it folds to its header). Older cmux builds without VSplit get one column. The
 // VIEWS section (several named session sets) is off: set SHOW_VIEWS to bring it back.
 const SHOW_VIEWS = false;
 sidebar(() =>
@@ -646,7 +646,7 @@ sidebar(() =>
               slots(),
               VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
             ])
-          : VSplit({ id: "cockpit-v4", fractions: "0.18" }, [
+          : VSplit({ id: "cockpit-v4", fractions: "0.18", headers: true }, [
               slots(),
               VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
             ]),

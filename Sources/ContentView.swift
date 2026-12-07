@@ -1198,13 +1198,19 @@ struct ContentView: View {
                 captureStart: { sidebarDragStartWidth = sidebarWidth },
                 updateWidth: { translation in
                     let startWidth = sidebarDragStartWidth ?? sidebarWidth
-                    let nextWidth = Self.clampedSidebarWidth(
-                        startWidth + translation,
-                        maximumWidth: maxSidebarWidth(availableWidth: availableWidth),
-                        minimumWidth: minimumSidebarWidth
+                    let next = Self.sidebarDividerDrag(
+                        startWidth: startWidth,
+                        translation: translation,
+                        minimumWidth: minimumSidebarWidth,
+                        maximumWidth: maxSidebarWidth(availableWidth: availableWidth)
                     )
                     withTransaction(Transaction(animation: nil)) {
-                        sidebarWidth = nextWidth
+                        if abs(next.width - sidebarWidth) > 0.01 {
+                            sidebarWidth = next.width
+                        }
+                        // The resizer stays mounted while dragging, so the
+                        // same drag can bring the sidebar back.
+                        sidebarState.setVisible(next.visible)
                     }
                 },
                 finishDrag: { sidebarDragStartWidth = nil }
@@ -1248,6 +1254,22 @@ struct ContentView: View {
             ?? NSScreen.main?.frame.width
             ?? 1920
         return max(minimumSidebarWidth, fallbackScreenWidth * Self.maximumSidebarWidthRatio)
+    }
+
+    /// Where a drag of the left sidebar's divider leaves the sidebar. Past half
+    /// the minimum width it closes (VS Code's sash) and keeps the width the
+    /// drag started from, so reopening it restores that width.
+    static func sidebarDividerDrag(
+        startWidth: CGFloat,
+        translation: CGFloat,
+        minimumWidth: CGFloat,
+        maximumWidth: CGFloat
+    ) -> (visible: Bool, width: CGFloat) {
+        let candidate = startWidth + translation
+        if candidate.isFinite, candidate < minimumWidth / 2 {
+            return (false, clampedSidebarWidth(startWidth, maximumWidth: maximumWidth, minimumWidth: minimumWidth))
+        }
+        return (true, clampedSidebarWidth(candidate, maximumWidth: maximumWidth, minimumWidth: minimumWidth))
     }
 
     static func clampedSidebarWidth(
@@ -2580,7 +2602,9 @@ struct ContentView: View {
         return AnyView(
             layout
                 .overlay(alignment: .leading) {
-                    if sidebarState.isVisible {
+                    // Kept while dragging: the drag that closed the sidebar
+                    // can still reopen it.
+                    if sidebarState.isVisible || sidebarDragStartWidth != nil {
                         sidebarResizerOverlay
                             .zIndex(1000)
                     }

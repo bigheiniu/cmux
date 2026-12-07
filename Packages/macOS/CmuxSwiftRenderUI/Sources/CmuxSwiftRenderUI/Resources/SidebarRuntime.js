@@ -349,7 +349,9 @@
   g.LazyVStack = container("lazyVStack");
   // Stacked sections with draggable dividers; each section scrolls. Props:
   // id (persistence key), fractions ("0.2,0.2": default heights of all but
-  // the last section, which takes the rest). Needs a root with fill: true.
+  // the last section, which takes the rest), headers (true: each section's
+  // first child stays on top while the rest scrolls, and a section dragged
+  // nearly shut collapses to it). Needs a root with fill: true.
   g.VSplit = container("vsplit");
   g.Group = container("group");
 
