@@ -50,3 +50,5 @@ only bytes appended since the last scan; `ccusage` (≈50 CPU-s) runs niced at
 most every 30 min, only for the $ figure.
 
 Env: `COCKPIT_HOST`, `COCKPIT_TREE_SCRIPT`, `COCKPIT_CMUX` (cmux CLI path).
+Opt-in: `COCKPIT_NOTIFY=1` (macOS reminders), `COCKPIT_NEEDS_YOU=1` (the pinned ★ Needs you
+folder). The VIEWS section is hidden unless `SHOW_VIEWS` is set in `sidebars/cockpit.js`.

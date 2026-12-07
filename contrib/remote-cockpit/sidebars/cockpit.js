@@ -631,18 +631,25 @@ function tabs() {
 const tree = () =>
   Reorderable({ items: () => visibleRows(), key: (r) => r.id, spacing: 0, onMove: onTreeMove }, treeRow);
 
-// Views | panes | tree as resizable sections (drag the dividers; heights are
-// remembered under the VSplit id). Older cmux builds without VSplit get one column.
+// Panes | tree as resizable sections (drag the divider; heights are remembered
+// under the VSplit id). Older cmux builds without VSplit get one column. The
+// VIEWS section (several named session sets) is off: set SHOW_VIEWS to bring it back.
+const SHOW_VIEWS = false;
 sidebar(() =>
   typeof VSplit === "function"
     ? VStack({ spacing: 4, fill: true }, [
         header(),
         startButton(),
-        VSplit({ id: "cockpit-v3", fractions: "0.07,0.16" }, [
-          views(),
-          slots(),
-          VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
-        ]),
+        SHOW_VIEWS
+          ? VSplit({ id: "cockpit-v3", fractions: "0.07,0.16" }, [
+              views(),
+              slots(),
+              VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
+            ])
+          : VSplit({ id: "cockpit-v4", fractions: "0.18" }, [
+              slots(),
+              VStack({ spacing: 2 }, [tabs(), search(), ask(), tree()]),
+            ]),
       ])
-    : VStack({ spacing: 4 }, [header(), startButton(), views(), slots(), Divider(), tabs(), search(), ask(), tree()])
+    : VStack({ spacing: 4 }, [header(), startButton(), ...(SHOW_VIEWS ? [views()] : []), slots(), Divider(), tabs(), search(), ask(), tree()])
 );

@@ -326,6 +326,8 @@ FIND_MAX, FIND_WHY, FIND_QUERY_MAX, FIND_TIMEOUT = 8, 80, 200, 180
 # macOS notifications for sessions that need you; off unless COCKPIT_NOTIFY=1
 # (the sidebar still pins them under Needs you).
 NOTIFY = os.environ.get("COCKPIT_NOTIFY") == "1"
+# The pinned "Needs you" folder is opt-in too; the per-session state glyphs stay.
+NEEDS_YOU = os.environ.get("COCKPIT_NEEDS_YOU") == "1"
 # A dedicated Claude (Sonnet) tmux session on the host that answers "Ask Claude"
 # session searches; started on first use.
 FIND_SESSION = os.environ.get("COCKPIT_FIND_SESSION", "bmux-find")
@@ -2018,7 +2020,7 @@ def tree_feed(tree_data, st, now):
     """Rows for each of the three tree tabs (the sidebar switches locally):
     all = the tmux-groups.conf folders, recent = every session newest-attached
     first, hot = sessions attached in the last 48h in the tls agent's topics.
-    "Needs you" is pinned on top of every tab."""
+    "Needs you" is pinned on top of every tab when NEEDS_YOU is on."""
     td = tree_data or {}
     slot_of = {name: i + 1 for i, name in enumerate(slot_names(st)) if name}
     agents = td.get("agents") or {}
@@ -2030,7 +2032,7 @@ def tree_feed(tree_data, st, now):
     dismissed = st.get("dismissed") or {}
     need = sorted((n for n, a in agents.items() if a in ("waiting", "done") and dismissed.get(n) != a),
                   key=lambda n: (agents[n] != "waiting", n))
-    if need:
+    if need and NEEDS_YOU:
         pinned.append({"id": "f:" + PINNED, "kind": "folder", "level": 0, "name": "Needs you", "path": PINNED,
                        "count": len(need), "anc": [], "pinned": True, "ungrouped": False,
                        "waiting": sum(agents[n] == "waiting" for n in need), "working": 0})
