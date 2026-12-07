@@ -613,7 +613,7 @@ class Docs(Base):
     ]
 
     def test_docs_rows_group_by_project_then_topic_newest_first(self):
-        rows = self.ck.docs_rows(self.DOCS, open_paths={"d:hub", "d:hub/boards"}, now=400)
+        rows = self.ck.docs_rows(self.DOCS, now=400)
         shape = [(r["kind"], r.get("name"), r["level"]) for r in rows]
         self.assertEqual(shape, [
             ("folder", "hub", 0), ("folder", "boards", 1), ("doc", "Board", 2), ("doc", "Design", 2),
