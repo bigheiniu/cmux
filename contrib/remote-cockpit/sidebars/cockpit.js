@@ -77,7 +77,16 @@ function setMode(m) {
 }
 const TAB_ROWS = { all: "rows", recent: "rowsRecent", hot: "rowsHot" };
 const onDocs = () => sidebarMode() === "docs";
-const docRows = pick(() => docsFeed()?.rows);
+// The docs list is large: keep the same array until the feeder's revision
+// changes (signals skip writes of the same value), so feed pushes and
+// keystrokes don't rebuild it.
+let docsCache = { rev: undefined, rows: null };
+const docRows = computed(() => {
+  const f = docsFeed();
+  if (!f) return null;
+  if (f.rev !== docsCache.rev || !f.rev) docsCache = { rev: f.rev, rows: f.rows ?? [] };
+  return docsCache.rows;
+});
 const sessionTabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
 const tabRows = computed(() => (onDocs() ? docRows() : sessionTabRows()));
 const allRows = computed(() => {
@@ -110,17 +119,46 @@ const fuzzy = (q, name) => {
   return true;
 };
 // Search covers every session (the All tab's rows), whichever tab is showing;
-// on the Docs tab it covers the docs instead: every word must appear in the
-// title, summary, tags, link, source tmux session, project or topic.
+// in Docs mode it covers the docs instead. A query naming the tmux (agent)
+// session that published a page ranks that session's pages first, newest
+// first; otherwise every word must appear in the title, summary, tags, link,
+// project or topic (title hits first), newest first within each rank.
 const everyRow = pick(() => feed()?.rows);
-const docMatches = (q) => {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const names = new Map((docRows() ?? []).filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
-  return (docRows() ?? []).filter((r) => {
-    if (r.kind !== "doc") return false;
-    const hay = [r.name, r.summary, r.tags, r.url, r.tmux, ...(r.anc ?? []).map((a) => names.get(a))].join(" ").toLowerCase();
-    return words.every((w) => hay.includes(w)) || fuzzy(q, r.name);
-  }).map((r) => ({ ...r, level: 0, anc: [] }));
+const DOC_RESULTS_MAX = 80;
+const docIndex = computed(() => {
+  const rows = docRows() ?? [];
+  const names = new Map(rows.filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
+  return rows
+    .filter((r) => r.kind === "doc")
+    .map((r) => {
+      const tmux = (r.tmux ?? "").toLowerCase();
+      return {
+        r,
+        tmux,
+        tmuxBase: tmux.split("/")[0],
+        title: (r.name ?? "").toLowerCase(),
+        hay: [r.name, r.summary, r.tags, r.url, r.tmux, ...(r.anc ?? []).map((a) => names.get(a))].join(" ").toLowerCase(),
+      };
+    });
+});
+function docScore(d, q, words) {
+  if (d.tmux && (d.tmux === q || d.tmuxBase === q)) return 6;
+  if (d.tmux && d.tmux.startsWith(q)) return 5;
+  if (d.tmux && words.every((w) => d.tmux.includes(w))) return 4;
+  if (words.every((w) => d.title.includes(w))) return 3;
+  if (words.every((w) => d.hay.includes(w))) return 2;
+  return fuzzy(q, d.title) ? 1 : 0;
+}
+const docMatches = (raw) => {
+  const q = raw.toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  const hits = [];
+  for (const d of docIndex()) {
+    const score = docScore(d, q, words);
+    if (score) hits.push({ d, score });
+  }
+  hits.sort((a, b) => b.score - a.score || (b.d.r.ts ?? 0) - (a.d.r.ts ?? 0));
+  return hits.slice(0, DOC_RESULTS_MAX).map(({ d }) => ({ ...d.r, level: 0, anc: [], sub: d.r.tmux || "" }));
 };
 const matches = computed(() => {
   const q = query().trim();
@@ -147,10 +185,26 @@ const visibleRows = computed(() => {
 // key, so folding keeps it in place.
 const [selKey, setSelKey] = signal(null);
 const [navActive, setNavActive] = signal(false);
-const findFeed = pick(() => feed()?.find);
+const rawFindFeed = pick(() => feed()?.find);
+// Claude's answer for the mode showing (sessions or docs) only.
+const findFeed = () => {
+  const f = rawFindFeed();
+  return f && (f.kind ?? "sessions") === (onDocs() ? "docs" : "sessions") ? f : null;
+};
+const docById = computed(() => new Map((docRows() ?? []).filter((r) => r.kind === "doc").map((r) => [r.id, r])));
 const navItems = computed(() => {
-  if (!query().trim() || onDocs()) {
+  if (!query().trim()) {
     return visibleRows().map((r) => ({ key: "l:" + r.id, row: r }));
+  }
+  if (onDocs()) {
+    const byId = docById();
+    const items = (findFeed()?.matches ?? [])
+      .map((m) => byId.get("doc:" + m.session))
+      .filter(Boolean)
+      .map((r) => ({ key: "c:" + r.id, row: r }));
+    const seen = new Set(items.map((i) => i.row.id));
+    for (const r of visibleRows()) if (!seen.has(r.id)) items.push({ key: "l:" + r.id, row: r });
+    return items;
   }
   const items = (findFeed()?.matches ?? []).map((m) => ({ key: "c:" + m.session, row: { kind: "session", name: m.session } }));
   const seen = new Set(items.map((i) => i.row.name));
@@ -200,7 +254,7 @@ function search() {
       onKey: (k) => {
         const items = navItems();
         if (k === "tab") {
-          if (query().trim() && !onDocs()) send("find:" + query().trim());
+          if (query().trim()) send(askVerb() + query().trim());
           return;
         }
         if (!items.length) return;
@@ -214,7 +268,7 @@ function search() {
         const items = navItems();
         const item = (navActive() || query().trim()) && items.length ? items[selIndex()] : null;
         if (!item) {
-          if (query().trim() && !onDocs()) send("find:" + query().trim());
+          if (query().trim()) send(askVerb() + query().trim());
           return;
         }
         if (activate(item.row)) {
@@ -231,15 +285,25 @@ function search() {
 }
 // Ask Claude: the query goes to a Claude session on the host, which ranks
 // sessions by what they are about (cwd and recent output), not only by name.
+// In Docs mode it ranks the published pages instead (finddoc:).
+const askVerb = () => (onDocs() ? "finddoc:" : "find:");
 const askItems = computed(() => {
-  if (onDocs()) return []; // Claude ranks sessions, not docs
   const q = query().trim();
   const f = findFeed();
+  const docs = onDocs();
   const items = [];
-  if (q && !(f?.running && f.query === q)) items.push({ key: "ask", kind: "ask", q });
+  if (q && !(f?.running && f.query === q)) items.push({ key: "ask", kind: "ask", q, docs });
   if (f) {
     items.push({ key: "status", kind: "status", text: f.text, running: f.running });
-    (f.matches ?? []).forEach((m, i) => items.push({ key: "m\u0001" + m.session, kind: "match", rank: i + 1, name: m.session, why: m.why }));
+    const byId = docById();
+    (f.matches ?? []).forEach((m, i) => {
+      if (!docs) {
+        items.push({ key: "m\u0001" + m.session, kind: "match", rank: i + 1, name: m.session, why: m.why, sel: "c:" + m.session });
+        return;
+      }
+      const r = byId.get("doc:" + m.session);
+      if (r) items.push({ key: "d\u0001" + m.session, kind: "match", rank: i + 1, name: r.name, why: m.why, url: r.url, sel: "c:" + r.id });
+    });
   }
   return items;
 });
@@ -248,7 +312,7 @@ function askRow(it) {
   if (k === "ask")
     return HStack({ spacing: 5 }, [
       Image("sparkles").font(fs(10)).color("accent"),
-      Text(() => `Ask Claude: \u201c${it().q}\u201d`).font(fs(11.5)).color("accent").lineLimit(1),
+      Text(() => `Ask Claude${it().docs ? " (docs)" : ""}: \u201c${it().q}\u201d`).font(fs(11.5)).color("accent").lineLimit(1),
       Spacer(),
     ])
       .paddingHorizontal(8)
@@ -256,8 +320,10 @@ function askRow(it) {
       .cornerRadius(4)
       .hoverBackground("#8882")
       .cursor("pointer")
-      .help("Send this to the bmux-find Claude session on the host; it ranks sessions by what they are about")
-      .onTap(() => send("find:" + it().q));
+      .help(() => it().docs
+        ? "Send this to the bmux-find Claude session on the host; it ranks the published pages by what they are about"
+        : "Send this to the bmux-find Claude session on the host; it ranks sessions by what they are about")
+      .onTap(() => send((it().docs ? "finddoc:" : "find:") + it().q));
   if (k === "status")
     return HStack({ spacing: 5 }, [
       Image(() => (it().running ? "hourglass" : "sparkles")).font(fs(10)).secondary(),
@@ -276,10 +342,10 @@ function askRow(it) {
     .cornerRadius(4)
     .hoverBackground("#8882")
     .cursor("pointer")
-    .background(() => (selectedKey() === "c:" + it().name ? "#5A8DEE33" : null))
+    .background(() => (selectedKey() === it().sel ? "#5A8DEE33" : null))
     .help(() => it().why)
-    .onTap(() => send(`put:${it().name}`));
-  return draggable(h, JSON.stringify({ session: it().name }));
+    .onTap(() => send(it().url ? `opendoc:${it().url}` : `put:${it().name}`));
+  return it().url ? h : draggable(h, JSON.stringify({ session: it().name }));
 }
 const ask = () => ForEach({ items: () => askItems(), key: (it) => it.key }, askRow);
 
@@ -458,6 +524,8 @@ function treeRowBody(r) {
         if (row.kind === "folder") return row.pinned ? (row.path === RECENT ? "#30B0C7" : "orange") : row.ungrouped ? "secondary" : "primary";
         return row.idle && !row.slot ? "secondary" : "primary";
       }),
+    // Search results in Docs mode: the tmux session that published the page.
+    Text(() => r().sub ?? "").font(fs(10)).secondary().lineLimit(1).layoutPriority(-1),
     Spacer(),
     Text(() => {
       const row = r();

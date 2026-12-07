@@ -27,6 +27,7 @@ import base64
 import curses
 import datetime
 import fcntl
+import hashlib
 import json
 import locale
 import os
@@ -398,7 +399,7 @@ def docs_rows(docs, now):
                              "anc": [ppath, tpath], "name": d.get("title") or d["url"], "url": d["url"],
                              "glyph": DOC_SYSTEM_GLYPH.get(d.get("system"), "?"), "tmux": d.get("tmux") or "",
                              "summary": d.get("summary") or "", "tags": d.get("tags") or "",
-                             "age": age(max(0, now - int(d.get("ts") or now)))})
+                             "ts": int(d.get("ts") or 0), "age": age(max(0, now - int(d.get("ts") or now)))})
     return rows
 
 
@@ -415,12 +416,14 @@ def docs_feed(docs, now, budget=DOCS_FEED_BUDGET):
     """The Docs tab feed: rows, whether the host has an index, and how many of
     the oldest docs were left out to stay under `budget` bytes."""
     if docs is None:
-        return {"has": False, "rows": [], "dropped": 0}
+        return {"has": False, "rows": [], "dropped": 0, "rev": ""}
     docs = sorted((d for d in docs if isinstance(d, dict)), key=lambda d: -int(d.get("ts") or 0))
     keep = len(docs)
     while True:
         feed = {"has": True, "rows": docs_rows(docs[:keep], now), "dropped": len(docs) - keep}
-        if keep == 0 or feed_bytes(feed) <= budget:
+        if keep == 0 or feed_bytes(feed) <= budget - 64:
+            # The sidebar rebuilds its search index only when this changes.
+            feed["rev"] = hashlib.sha1(json.dumps(feed["rows"], sort_keys=True).encode()).hexdigest()[:16]
             return feed
         keep = int(keep * 0.85)
 
@@ -2152,16 +2155,17 @@ def cmd_feeder(a):
             regroup_state.update(running=False, text="Regroup failed: " + res.get("error", "?"))
     find_state = {}
 
-    def run_find(q):
+    def run_find(q, kind="sessions"):
         """Ask Claude button: send the query to the find agent on the host; its
-        ranked answer comes back through the tree stream."""
+        ranked answer (sessions, or doc keys for kind "docs") comes back
+        through the tree stream."""
         rid = os.urandom(4).hex()
         find_state.clear()
-        find_state.update(id=rid, query=q, running=True, matches=[], sent=time.time(),
+        find_state.update(id=rid, query=q, kind=kind, running=True, matches=[], sent=time.time(),
                           text=f"Asking Claude about \u201c{q}\u201d\u2026")
         try:
             r = subprocess.run(ssh_cmd(host) + [remote_python("askfind", TREE_SCRIPT, FIND_SESSION,
-                                                              base64.b64encode(q.encode()).decode(), rid)],
+                                                              base64.b64encode(q.encode()).decode(), rid, kind)],
                                capture_output=True, text=True, timeout=90, env=ssh_env())
             res = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:
@@ -2276,10 +2280,11 @@ def cmd_feeder(a):
         elif verb == "regroup":  # header button: file new sessions into folders now
             if not regroup_state.get("running"):
                 threading.Thread(target=run_regroup, daemon=True).start()
-        elif verb == "find":  # Ask Claude button under the search field
+        elif verb in ("find", "finddoc"):  # Ask Claude under the search field (sessions / Docs)
             q = clean_query(arg)
             if q:
-                threading.Thread(target=run_find, args=(q,), daemon=True).start()
+                threading.Thread(target=run_find, args=(q, "docs" if verb == "finddoc" else "sessions"),
+                                 daemon=True).start()
         elif verb == "findclear":
             find_state.clear()
         elif verb == "opendoc":  # Docs tab: open the page as a browser tab in the focused pane
@@ -2461,7 +2466,10 @@ def cmd_feeder(a):
             regroup_state.update(running=False, text="Hot regrouped by tls at "
                                  + time.strftime("%H:%M", time.localtime(tree_data["hot_at"])))
         if find_state.get("running"):
-            known = {r["name"] for r in tabs["all"] if r.get("kind") == "session"}
+            if find_state.get("kind") == "docs":
+                known = {str(d.get("key")) for d in docs or [] if isinstance(d, dict)}
+            else:
+                known = {r["name"] for r in tabs["all"] if r.get("kind") == "session"}
             got = parse_find_result((tree_data or {}).get("find"), find_state["id"], known)
             if got is not None:
                 find_state.update(running=False, matches=got, text=(
@@ -2474,7 +2482,8 @@ def cmd_feeder(a):
             "error": "" if tree.online() else tree.error,
             "sketch": sketch(st["tree"]), "active": st["active"],
             "regroup": regroup_state.get("text", ""),
-            "find": ({k: find_state[k] for k in ("query", "running", "text", "matches")} if find_state else None),
+            "find": ({k: find_state.get(k) for k in ("query", "kind", "running", "text", "matches")}
+                     if find_state else None),
             "latency": link["ms"], "reconnects": max(0, tree.reconnects + stats.reconnects),
             "slots": [{"i": i, "leaf": l, "name": st["sessions"].get(l, ""), "active": l == st["active"],
                        "surface": leaf_surface(rt, l)}
@@ -3174,12 +3183,22 @@ elif mode == "hotask":  # hotask <tree script> <tls tmux session>: ask the tls a
         time.sleep(0.5)
         subprocess.run(["tmux", "send-keys", "-t", sess + ":", "Enter"])
         print(json.dumps({"ok": True, "n": n}))
-elif mode == "askfind":  # askfind <tree script> <find session> <query b64> <request id>
+elif mode == "askfind":  # askfind <tree script> <find session> <query b64> <request id> [sessions|docs]
     d = os.path.dirname(os.path.expanduser(sys.argv[2]))
-    ctx = os.path.join(os.path.dirname(d), "scratch/tmux-find/context.json")
     q = base64.b64decode(sys.argv[4]).decode("utf-8", "replace")
     sess, rid = sys.argv[3], sys.argv[5]
-    n = hot_context(ctx, None)
+    kind = sys.argv[6] if len(sys.argv) > 6 else "sessions"
+    if kind == "docs":
+        ctx = os.path.join(os.path.dirname(d), "scratch/tmux-find/docs.json")
+        os.makedirs(os.path.dirname(ctx), exist_ok=True)
+        docs_now = load_docs() or []
+        with open(ctx, "w", encoding="utf-8") as f:
+            json.dump([{k: x.get(k) for k in ("key", "title", "summary", "tags", "project", "cluster", "tmux", "ts")}
+                       for x in docs_now], f, ensure_ascii=False, indent=0)
+        n = len(docs_now)
+    else:
+        ctx = os.path.join(os.path.dirname(d), "scratch/tmux-find/context.json")
+        n = hot_context(ctx, None)
     def screen():
         return subprocess.run(["tmux", "capture-pane", "-p", "-t", "=" + sess + ":"],
                               capture_output=True, text=True).stdout
@@ -3211,7 +3230,16 @@ elif mode == "askfind":  # askfind <tree script> <find session> <query b64> <req
             time.sleep(1.5)
             if "/clear" not in screen().splitlines()[-8:].__str__():
                 break
-        msg = ("[bmux find] The user is looking for one of their tmux sessions and typed: " +
+        if kind == "docs":
+            msg = ("[bmux find] The user is looking for a page their agents published (Ephy / Pippin / HTMLBin) "
+                   "and typed: " + json.dumps(q, ensure_ascii=False) + ". Read " + ctx + " (" + str(n) + " pages: key, "
+                   "title, summary, tags, project, topic (cluster), the tmux session that published it, ts = unix time) "
+                   "and pick the pages that best match what the user means: by topic, project, task, tmux session or "
+                   "time, not only spelling. Reply with only these lines, most relevant first, at most 8: "
+                   "`BMUXFIND " + rid + " <rank> <page key> - <why, a few words>`, then a last line `BMUXFIND " + rid +
+                   " END` (just the END line if nothing fits). Do not run commands, edit files or touch any session.")
+        else:
+          msg = ("[bmux find] The user is looking for one of their tmux sessions and typed: " +
                json.dumps(q, ensure_ascii=False) + ". Read " + ctx + " (all " + str(n) + " tmux sessions with "
                "cwd and last lines of output) and pick the sessions that best match what the user means: by topic, "
                "project, task or name, not only spelling. Reply with only these lines, most relevant first, at most 8: "
