@@ -341,6 +341,10 @@ class TreeTabs(Base):
                             self.ck.UNGROUPED: {"children": {}, "sessions": [s("c", now - 5)]}}, "sessions": []}
         data = {"tree": tree, "hot": hot, "opened": {"b": now - 100, "c": now - 50}, "agents": {"a": "waiting"}}
         st = self.ck.load_state("h", "t")
+        off = self.ck.tree_feed(data, st, now)  # Needs you is off unless COCKPIT_NEEDS_YOU=1
+        self.assertFalse(any(r["name"] == "Needs you" for rows in off.values() for r in rows))
+        self.assertIn("a", [r["name"] for r in off["all"] if r["kind"] == "session"])
+        self.ck.NEEDS_YOU = True
         tabs = self.ck.tree_feed(data, st, now)
         sess = lambda rows: [r["name"] for r in rows if r["kind"] == "session" and r["anc"][:1] != [self.ck.PINNED]]
         self.assertEqual(sess(tabs["recent"]), ["c", "b"])  # opened within a day, newest first
