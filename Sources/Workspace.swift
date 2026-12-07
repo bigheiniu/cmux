@@ -15521,6 +15521,11 @@ extension Workspace: BonsplitDelegate {
             return
         }
 
+        if case .sidebarEmit(let payload) = executable.button.action {
+            CmuxSidebarEmitRunner.run(payload, presentingWindow: presentingWindow)
+            return
+        }
+
         if case .setting(let change) = executable.button.action {
             CmuxSettingActionRunner.run(
                 change,

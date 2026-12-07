@@ -18460,7 +18460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 onExecuted?()
                 return true
             }
-        case .command, .text, .agent, .workspaceCommand, .workspace, .setting:
+        case .command, .text, .agent, .workspaceCommand, .workspace, .setting, .sidebarEmit:
             guard let cmuxConfigStore = context.cmuxConfigStore else {
                 return false
             }

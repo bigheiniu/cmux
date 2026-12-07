@@ -76,7 +76,7 @@ enum CmuxEmbeddedConfigSchema {
     "actions": {
       "title": "actions",
       "descriptionKey": "schemaDescriptions.actions",
-      "description": "Reusable actions for the Command Palette, shortcuts, tab-bar buttons, and plus-button menu. Supports builtin, command, agent, workspaceCommand, workspace, setting, settingPreset, and text. Text actions paste into the focused terminal and preserve newlines; submit: true presses Enter. Setting actions require global configuration.",
+      "description": "Reusable actions for the Command Palette, shortcuts, tab-bar buttons, and plus-button menu. Supports builtin, command, agent, workspaceCommand, workspace, setting, settingPreset, sidebarEmit, and text. Text actions paste into the focused terminal and preserve newlines; submit: true presses Enter. sidebarEmit sends value to the owner of the custom sidebar feed named by feed (the sidebar.feed.action event); focusSidebar: true then focuses that sidebar. Setting and sidebarEmit actions require global configuration.",
       "type": "object",
       "additionalProperties": true
     },

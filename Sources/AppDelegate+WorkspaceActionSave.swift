@@ -138,6 +138,8 @@ struct ActionsAndLaunchersDiscoveryModel: Equatable {
             return "workspace"
         case .setting:
             return "setting"
+        case .sidebarEmit:
+            return "sidebarEmit"
         case .actionReference:
             return "action"
         }

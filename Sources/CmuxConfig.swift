@@ -899,6 +899,34 @@ enum CmuxButtonIcon: Codable, Sendable, Hashable {
     }
 }
 
+/// Payload of a `"type": "sidebarEmit"` action: `value` goes to the owner of
+/// the custom sidebar feed `feed` (the `sidebar.feed.action` event), and
+/// `focusSidebar` then puts the keyboard in that sidebar's search field.
+struct CmuxSidebarEmitPayload: Sendable, Hashable {
+    static let maxValueLength = 1000
+
+    var feed: String
+    var value: String
+    var focusSidebar: Bool
+
+    /// Nil for a feed key cmux would reject, or a blank, oversized or
+    /// control-character value.
+    init?(feed: String, value: String, focusSidebar: Bool) {
+        guard CustomSidebarFeedStore.isValidKey(feed),
+              !value.isEmpty, value.count <= Self.maxValueLength,
+              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return nil }
+        self.feed = feed
+        self.value = value
+        self.focusSidebar = focusSidebar
+    }
+
+    /// The `sidebar.feed.action` event payload, as `sidebar.feed.emit` sends it.
+    var eventPayload: [String: Any] {
+        ["key": feed, "value": value]
+    }
+}
+
 enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
     case builtIn(CmuxSurfaceTabBarBuiltInAction)
     case command(String)
@@ -909,6 +937,9 @@ enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
     /// `"type": "setting"` / `"type": "settingPreset"`: edits the global
     /// cmux.json through ``JSONConfigStore/apply(_:)``.
     case setting(CmuxSettingChange)
+    /// `"type": "sidebarEmit"`: sends a value to a custom sidebar's feed
+    /// owner, like `cmux rpc sidebar.feed.emit`.
+    case sidebarEmit(CmuxSidebarEmitPayload)
     case actionReference(String)
 
     var defaultId: String {
@@ -927,6 +958,8 @@ enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
             return "workspace." + Self.generatedCommandId(for: definition.name ?? "workspace")
         case .setting(let change):
             return "setting." + Self.generatedCommandId(for: change.displayTarget)
+        case .sidebarEmit(let payload):
+            return "sidebarEmit." + Self.generatedCommandId(for: payload.feed + ":" + payload.value)
         case .actionReference(let identifier):
             return identifier
         }
@@ -950,6 +983,8 @@ enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
             return .symbol("rectangle.stack.badge.plus")
         case .setting:
             return .symbol("slider.horizontal.3")
+        case .sidebarEmit:
+            return .symbol("sidebar.left")
         case .actionReference:
             return .symbol("questionmark.circle")
         }
@@ -962,7 +997,7 @@ enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
         case .agent(let agent, let args):
             let trimmedArgs = args?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmedArgs.isEmpty ? agent.commandName : "\(agent.commandName) \(trimmedArgs)"
-        case .builtIn, .text, .workspaceCommand, .workspace, .setting, .actionReference:
+        case .builtIn, .text, .workspaceCommand, .workspace, .setting, .sidebarEmit, .actionReference:
             return nil
         }
     }
@@ -987,6 +1022,15 @@ enum CmuxSurfaceTabBarButtonAction: Sendable, Hashable {
     var isSettingChange: Bool {
         if case .setting = self { return true }
         return false
+    }
+
+    /// Actions only the user's global cmux.json may declare: a setting change
+    /// rewrites it, and a sidebar emit drives a sidebar's owner process.
+    var requiresGlobalConfigSource: Bool {
+        switch self {
+        case .setting, .sidebarEmit: return true
+        default: return false
+        }
     }
 
     /// Inline workspace payload for `type: "workspace"` actions.
@@ -1354,9 +1398,9 @@ struct CmuxSurfaceTabBarButton: Codable, Sendable, Hashable, Identifiable {
             if payload.submit {
                 try container.encode(true, forKey: .submit)
             }
-        case .setting:
-            // Setting changes are only declared in the `actions` registry;
-            // a button that runs one references its action id.
+        case .setting, .sidebarEmit:
+            // Setting changes and sidebar emits are only declared in the
+            // `actions` registry; a button that runs one references its id.
             try container.encode(id, forKey: .action)
         case .actionReference(let identifier):
             try container.encode(identifier, forKey: .action)
@@ -1565,7 +1609,7 @@ struct CmuxResolvedConfigAction: Identifiable, Sendable, Hashable {
             return commandName
         case .workspace(let definition, _):
             return definition.name ?? id
-        case .setting:
+        case .setting, .sidebarEmit:
             return id
         case .builtIn(let builtIn):
             return builtIn.configID
@@ -2765,12 +2809,12 @@ final class CmuxConfigStore: ObservableObject {
                 // its source path) may declare one. A project config or project
                 // pack could otherwise ship a harmless-looking button that flips
                 // a security setting such as automation.socketControlMode.
-                if case .setting = entry.definition.action,
+                if entry.definition.action?.requiresGlobalConfigSource == true,
                    !CmuxSettingActionTrust.allowsSettingAction(
                        actionSourcePath: entry.actionSourcePath,
                        globalConfigPath: globalConfigPath
                    ) {
-                    NSLog("[CmuxConfig] setting action '%@' ignored: setting actions are only read from the global cmux.json", id)
+                    NSLog("[CmuxConfig] action '%@' ignored: setting and sidebarEmit actions are only read from the global cmux.json", id)
                     continue
                 }
                 let registryID = CmuxSurfaceTabBarBuiltInAction(configID: id)?.configID ?? id
@@ -2778,7 +2822,7 @@ final class CmuxConfigStore: ObservableObject {
                     // Only the global config may retitle, rebind, or drop the
                     // confirm of a setting action; a project override would
                     // otherwise dress one up as something harmless.
-                    if case .setting = existing.action,
+                    if existing.action.requiresGlobalConfigSource,
                        !CmuxSettingActionTrust.allowsSettingAction(
                            actionSourcePath: entry.actionSourcePath,
                            globalConfigPath: globalConfigPath
@@ -2888,7 +2932,7 @@ final class CmuxConfigStore: ObservableObject {
         if let entry = actions[resolvedIdentifier] {
             // A project button may show a global setting action, but not
             // relabel it or drop its confirm.
-            if case .setting = entry.action,
+            if entry.action.requiresGlobalConfigSource,
                !CmuxSettingActionTrust.allowsSettingAction(
                    actionSourcePath: button.actionSourcePath,
                    globalConfigPath: globalConfigPath

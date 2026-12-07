@@ -46,6 +46,9 @@ struct CmuxConfigActionDefinition: Codable, Sendable, Hashable {
         case cycle
         case unset
         case preset
+        case feed
+        case value
+        case focusSidebar
     }
 
     init(
@@ -158,6 +161,18 @@ struct CmuxConfigActionDefinition: Codable, Sendable, Hashable {
         case "settingPreset":
             let preset = try Self.requiredTrimmedString(forKey: .preset, in: container)
             action = .setting(.preset(name: preset))
+        case "sidebarEmit":
+            let feed = try Self.requiredTrimmedString(forKey: .feed, in: container)
+            let value = try container.decode(String.self, forKey: .value)
+            let focus = try container.decodeIfPresent(Bool.self, forKey: .focusSidebar) ?? false
+            guard let payload = CmuxSidebarEmitPayload(feed: feed, value: value, focusSidebar: focus) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .value,
+                    in: container,
+                    debugDescription: "sidebarEmit needs a valid feed key and a non-blank value without control characters"
+                )
+            }
+            action = .sidebarEmit(payload)
         case nil:
             action = nil
         default:
@@ -208,6 +223,13 @@ struct CmuxConfigActionDefinition: Codable, Sendable, Hashable {
             try container.encodeIfPresent(restart, forKey: .restart)
         case .setting(let change):
             try Self.encodeSettingChange(change, in: &container)
+        case .sidebarEmit(let payload):
+            try container.encode("sidebarEmit", forKey: .type)
+            try container.encode(payload.feed, forKey: .feed)
+            try container.encode(payload.value, forKey: .value)
+            if payload.focusSidebar {
+                try container.encode(true, forKey: .focusSidebar)
+            }
         case .actionReference(let identifier):
             try container.encode("builtin", forKey: .type)
             try container.encode(identifier, forKey: .builtin)

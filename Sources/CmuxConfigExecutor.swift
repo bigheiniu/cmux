@@ -85,6 +85,12 @@ struct CmuxConfigExecutor {
         presentingWindow: NSWindow? = nil,
         onExecuted: (() -> Void)? = nil
     ) -> Bool {
+        if case .sidebarEmit(let payload) = action.action {
+            CmuxSidebarEmitRunner.run(payload, presentingWindow: presentingWindow)
+            onExecuted?()
+            return true
+        }
+
         if case .setting(let change) = action.action {
             let didStart = CmuxSettingActionRunner.run(
                 change,
@@ -681,5 +687,24 @@ struct CmuxConfigExecutor {
         ]
         let filtered = String(text.unicodeScalars.filter { !dangerous.contains($0) })
         return filtered.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Runs `"type": "sidebarEmit"` actions: publishes the same
+/// `sidebar.feed.action` event as `cmux rpc sidebar.feed.emit`, so the
+/// sidebar's feed owner (e.g. the cockpit feeder) handles it, then optionally
+/// puts the keyboard in that sidebar's search field.
+@MainActor
+enum CmuxSidebarEmitRunner {
+    static func run(_ payload: CmuxSidebarEmitPayload, presentingWindow: NSWindow?) {
+        CmuxEventBus.shared.publish(
+            name: "sidebar.feed.action",
+            category: "sidebar",
+            source: "sidebar.action",
+            payload: payload.eventPayload
+        )
+        if payload.focusSidebar {
+            _ = AppDelegate.shared?.focusSidebarForKeyboard(preferredWindow: presentingWindow)
+        }
     }
 }
