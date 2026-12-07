@@ -28,9 +28,11 @@ struct CmuxConfigSidebarEmitActionTests {
         }
         """)
         let docs = try #require(config.actions["cockpit.docs"]?.action)
-        #expect(docs == .sidebarEmit(CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:toggle", focusSidebar: true)))
+        let docsPayload = try #require(CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:toggle", focusSidebar: true))
+        #expect(docs == .sidebarEmit(docsPayload))
         let plain = try #require(config.actions["plain"]?.action)
-        #expect(plain == .sidebarEmit(CmuxSidebarEmitPayload(feed: "my-feed_1", value: "refresh", focusSidebar: false)))
+        let plainPayload = try #require(CmuxSidebarEmitPayload(feed: "my-feed_1", value: "refresh", focusSidebar: false))
+        #expect(plain == .sidebarEmit(plainPayload))
     }
 
     @Test(arguments: [
@@ -39,6 +41,7 @@ struct CmuxConfigSidebarEmitActionTests {
         #"{ "type": "sidebarEmit", "feed": "cockpit", "value": "" }"#,
         #"{ "type": "sidebarEmit", "feed": "bad key", "value": "x" }"#,
         #"{ "type": "sidebarEmit", "feed": "cockpit", "value": "a\u0007b" }"#,
+        #"{ "type": "sidebarEmit", "feed": "cockpit", "value": "   " }"#,
     ])
     func rejectsMalformedSidebarEmitActions(_ action: String) {
         #expect(throws: (any Error).self) {
@@ -47,25 +50,24 @@ struct CmuxConfigSidebarEmitActionTests {
     }
 
     @Test func encodeDecodeRoundTrip() throws {
-        let payload = CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:docs", focusSidebar: true)
+        let payload = try #require(CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:docs", focusSidebar: true))
         let original = CmuxConfigActionDefinition(action: .sidebarEmit(payload), title: "Docs")
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(CmuxConfigActionDefinition.self, from: data)
         #expect(decoded.action == .sidebarEmit(payload))
     }
 
-    @Test func publishesTheSameEventAsTheSocketMethod() {
-        let payload = CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:toggle", focusSidebar: false)
+    @Test func publishesTheSameEventAsTheSocketMethod() throws {
+        let payload = try #require(CmuxSidebarEmitPayload(feed: "cockpit", value: "mode:toggle", focusSidebar: false))
         #expect(payload.eventPayload["key"] as? String == "cockpit")
         #expect(payload.eventPayload["value"] as? String == "mode:toggle")
     }
 
-    @Test func onlyTheGlobalConfigMayDeclareOne() {
+    @Test func onlyTheGlobalConfigMayDeclareOne() throws {
         // Like setting actions: a project's cmux.json must not be able to
         // drive a sidebar's owner (which may act on a remote host).
-        let action = CmuxSurfaceTabBarButtonAction.sidebarEmit(
-            CmuxSidebarEmitPayload(feed: "cockpit", value: "x", focusSidebar: false)
-        )
+        let payload = try #require(CmuxSidebarEmitPayload(feed: "cockpit", value: "x", focusSidebar: false))
+        let action = CmuxSurfaceTabBarButtonAction.sidebarEmit(payload)
         #expect(action.requiresGlobalConfigSource)
         #expect(!CmuxSurfaceTabBarButtonAction.command("ls").requiresGlobalConfigSource)
     }

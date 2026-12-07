@@ -4805,7 +4805,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
                         )
                     )
                 }
-                if button.action.inlineWorkspace != nil || button.action.isSettingChange {
+                if button.action.inlineWorkspace != nil || button.action.requiresGlobalConfigSource {
                     return (
                         button.id,
                         SurfaceTabBarExecutableButton(

@@ -913,8 +913,9 @@ struct CmuxSidebarEmitPayload: Sendable, Hashable {
     /// control-character value.
     init?(feed: String, value: String, focusSidebar: Bool) {
         guard CustomSidebarFeedStore.isValidKey(feed),
-              !value.isEmpty, value.count <= Self.maxValueLength,
-              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+              !value.trimmingCharacters(in: .whitespaces).isEmpty, value.count <= Self.maxValueLength,
+              // C0/C1 controls only (not format characters such as ZWJ).
+              !value.unicodeScalars.contains(where: { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) })
         else { return nil }
         self.feed = feed
         self.value = value
