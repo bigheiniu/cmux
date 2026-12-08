@@ -299,10 +299,11 @@ def state_mtime(host, tab):
 
 def ssh_cmd(host, *, tty_=False, master="auto"):
     CM_DIR.mkdir(parents=True, exist_ok=True)
-    # Interactive terminals get their own connection: a session multiplexed
-    # over the ControlMaster never receives window resizes, so tmux keeps
-    # drawing at the size the pane had when it connected.
-    mux = (["-o", "ControlMaster=no", "-o", "ControlPath=none"] if tty_ else
+    # Interactive terminals ride the feeder's master when it is up (a fresh
+    # connection through the proxy takes ~1.5s; window resizes do reach the
+    # remote over the master) but never become the master themselves, so
+    # closing a terminal can't take the shared connection down with it.
+    mux = (["-o", "ControlMaster=no", "-o", f"ControlPath={CM_DIR}/%C"] if tty_ else
            ["-o", f"ControlMaster={master}", "-o", f"ControlPath={CM_DIR}/%C", "-o", "ControlPersist=600"])
     return [
         "ssh", "-tt" if tty_ else "-T",
