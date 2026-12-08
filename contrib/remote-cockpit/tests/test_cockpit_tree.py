@@ -730,6 +730,30 @@ class Docs(Base):
         self.assertEqual([json.loads(l) for l in lines],
                          [{"src": "bmux", "ts": 123.5, "url": "https://ephy.amazon.dev/a/x", "how": "opendoc"}])
 
+    def test_open_history_shipping_moves_to_another_feeder_and_follows_clicks(self):
+        import fcntl
+        shipped = []
+        self.ck.ship_doc_opens = lambda host, sent: shipped.append(host)
+        self.ck.time.sleep = lambda s: None
+        lock = self.ck.CONFIG_ROOT / "h" / "doc-opens.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        other = open(lock, "w")
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another tab's feeder ships
+        st = {}
+        self.ck.doc_opens_tick("h", st, now=1000)
+        self.assertEqual(shipped, [])
+        other.close()  # that feeder exits: this one takes over
+        self.ck.doc_opens_tick("h", st, now=1005)
+        self.assertEqual(shipped, ["h"])
+        self.ck.doc_opens_tick("h", st, now=1010)
+        self.assertEqual(shipped, ["h"])  # nothing new
+        self.ck.log_doc_click("h", "https://ephy.amazon.dev/a/x", "openext", now=1011)  # a click in any tab
+        self.ck.doc_opens_tick("h", st, now=1015)
+        self.assertEqual(shipped, ["h", "h"])
+        self.ck.doc_opens_tick("h", st, now=1015 + self.ck.DOC_OPENS_EVERY)
+        self.assertEqual(len(shipped), 3)
+        st["lock"].close()
+
     def test_chrome_doc_visits_keep_only_doc_opens(self):
         import sqlite3
         path = Path(self.tmp.name) / "History"
