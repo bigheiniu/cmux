@@ -676,6 +676,114 @@ class Docs(Base):
         self.assertFalse(ok("file:///etc/passwd"))
         self.assertFalse(ok("javascript:alert(1)"))
 
+    OPENED = [
+        {"key": "ephy:a", "url": "https://ephy.amazon.dev/a/x", "title": "A", "project": "p", "cluster": "c",
+         "system": "ephy", "ts": 500, "created": 100, "opened": 900, "opens30": 5, "opens90": 9},
+        {"key": "ephy:b", "url": "https://ephy.amazon.dev/b/y", "title": "B", "project": "p", "cluster": "c",
+         "system": "ephy", "ts": 600, "created": 300, "opened": 950, "opens30": 1, "opens90": 1},
+        {"key": "ephy:c", "url": "https://ephy.amazon.dev/c/z", "title": "C", "project": "p", "cluster": "c",
+         "system": "ephy", "ts": 700, "created": 700, "opened": None, "opens30": 0, "opens90": 0},
+        {"key": "ephy:d", "url": "https://ephy.amazon.dev/d/w", "title": "D", "project": "p", "cluster": "c",
+         "system": "ephy", "ts": 200, "created": 50, "opened": 800, "opens30": 5, "opens90": 12},
+    ]
+
+    def test_docs_feed_has_recent_new_and_popular_tabs(self):
+        f = self.ck.docs_feed(self.OPENED, now=1000)
+        names = lambda k: [r["name"] for r in f[k]]
+        self.assertEqual(names("recent"), ["B", "A", "D"])     # last opened first; never-opened left out
+        self.assertEqual(names("new"), ["C", "B", "A", "D"])   # created, newest first
+        self.assertEqual(names("popular"), ["D", "A"])         # 2+ opens in 30d; ties by 90d
+        self.assertEqual(f["recent"][0]["age"], "now")         # age since you opened it
+        self.assertEqual(f["popular"][0]["age"], "5\u00d7")   # opens in the last 30 days
+        for k in ("recent", "new", "popular"):
+            self.assertTrue(all(r["kind"] == "doc" and r["level"] == 0 and r["anc"] == [] for r in f[k]))
+        self.assertEqual(f["recent"][0]["id"], "doc:ephy:b")   # same ids as the All tree
+
+    def test_docs_feed_tab_lists_are_capped(self):
+        many = [dict(self.OPENED[0], key=f"ephy:{i}", url=f"https://ephy.amazon.dev/{i}/x", opened=i, created=i)
+                for i in range(300)]
+        f = self.ck.docs_feed(many, now=1000)
+        self.assertEqual(len(f["recent"]), self.ck.DOC_TAB_MAX)
+        self.assertEqual(f["recent"][0]["id"], "doc:ephy:299")
+
+    def test_docs_feed_lists_a_page_once_when_it_has_two_keys(self):
+        two = [dict(self.OPENED[0], key="htmlbin:https://htmlbin.beta.harmony.a2z.com/u/x",
+                    url="https://htmlbin.beta.harmony.a2z.com/u/x", system="htmlbin"),
+               dict(self.OPENED[0], key="htmlbin:u/x", url="https://htmlbin.beta.harmony.a2z.com/u/x",
+                    system="htmlbin")]
+        f = self.ck.docs_feed(two, now=1000)
+        self.assertEqual(len(f["recent"]), 1)
+        self.assertEqual(len([r for r in f["rows"] if r["kind"] == "doc"]), 1)
+
+    def test_docs_feed_keeps_the_tabs_when_the_tree_is_trimmed(self):
+        many = [dict(self.OPENED[0], key=f"ephy:{i}", url=f"https://ephy.amazon.dev/{i}/x",
+                     title="\u6807\u9898" * 60, summary="\u6458\u8981" * 80, ts=i, opened=i) for i in range(400)]
+        f = self.ck.docs_feed(many, now=1000, budget=120_000)
+        self.assertLessEqual(self.ck.feed_bytes(f), 120_000)
+        self.assertGreater(f["dropped"], 0)
+        self.assertEqual(len(f["recent"]), self.ck.DOC_TAB_MAX)
+
+    def test_a_doc_click_is_logged_for_the_open_history(self):
+        self.ck.log_doc_click("h", "https://ephy.amazon.dev/a/x", "opendoc", now=123.5)
+        self.ck.log_doc_click("h", "https://evil.example.com/x", "opendoc", now=124)
+        lines = (self.ck.CONFIG_ROOT / "h" / "doc-clicks.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(l) for l in lines],
+                         [{"src": "bmux", "ts": 123.5, "url": "https://ephy.amazon.dev/a/x", "how": "opendoc"}])
+
+    def test_chrome_doc_visits_keep_only_doc_opens(self):
+        import sqlite3
+        path = Path(self.tmp.name) / "History"
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT);"
+                         "CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+        t = lambda epoch: int((epoch + 11644473600) * 1e6)
+        urls = ["https://ephy.amazon.dev/abc/x#frag", "https://www.google.com/search?q=1",
+                "https://pippin.amazon.dev/docs/p1?id_token=secret", "https://pippin.amazon.dev/docs/p2"]
+        for i, u in enumerate(urls, 1):
+            db.execute("INSERT INTO urls VALUES(?,?,?)", (i, u, "title"))
+        db.executemany("INSERT INTO visits(url, visit_time, transition) VALUES(?,?,?)", [
+            (1, t(1000), 0x30000006), (2, t(1001), 0), (3, t(1002), 1), (4, t(1003), 3),  # 3 = auto subframe
+            (4, t(10), 1),  # older than the window
+        ])
+        db.commit()
+        db.close()
+        got = list(self.ck.chrome_doc_visits(path, days=1, now=1100))
+        self.assertEqual(got, [{"src": "chrome:Default", "ts": 1000.0, "url": "https://ephy.amazon.dev/abc/x", "tr": 6}])
+
+    def test_remote_load_docs_reads_open_history_from_the_als_view(self):
+        import sqlite3
+        src = self.ck.REMOTE
+        i, j = src.index("ALS_HOME = "), src.index("def tree_loop(")
+        home = Path(self.tmp.name)
+        db = sqlite3.connect(home / "index.db")
+        db.executescript("CREATE TABLE artifacts(key TEXT, system TEXT, url TEXT, title TEXT, raw_title TEXT, "
+                         "summary TEXT, tags TEXT, project TEXT, folder TEXT, cluster TEXT, cwd TEXT, tmux TEXT, "
+                         "created REAL, updated REAL, gone INTEGER);"
+                         "CREATE TABLE doc_opens(key TEXT, opened REAL, opens_7d INT, opens_30d INT, opens_90d INT, opens_all INT);"
+                         "CREATE VIEW docs AS SELECT a.*, o.opened, o.opens_7d, o.opens_30d, o.opens_90d, o.opens_all "
+                         "FROM artifacts a LEFT JOIN doc_opens o ON o.key = a.key WHERE a.gone = 0;")
+        db.execute("INSERT INTO artifacts VALUES('ephy:old','ephy','https://ephy.amazon.dev/old/x','Old','', '', '[]',"
+                   "'p','', 'c','', '', 10, 20, 0)")
+        db.executemany("INSERT INTO artifacts VALUES(?,'ephy',?,?,'','','[]','p','','c','','',?,?,0)",
+                       [(f"ephy:n{k}", f"https://ephy.amazon.dev/n{k}/x", f"N{k}", 100 + k, 200 + k) for k in range(5)])
+        db.execute("INSERT INTO doc_opens VALUES('ephy:old', 999, 1, 3, 4, 4)")
+        db.commit()
+        db.close()
+        ns = {"os": os, "sys": __import__("sys"), "json": json, "HOME": str(home)}
+        os.environ["ARTIFACT_INDEX_HOME"] = str(home)
+        try:
+            exec(src[i:j].replace("DOCS_MAX = 400", "DOCS_MAX = 2"), ns)
+            docs = ns["load_docs"]()
+        finally:
+            del os.environ["ARTIFACT_INDEX_HOME"]
+        by = {d["key"]: d for d in docs}
+        # the old page is outside the newest DOCS_MAX but was opened, so it comes along
+        self.assertIn("ephy:old", by)
+        self.assertEqual((by["ephy:old"]["opened"], by["ephy:old"]["opens30"], by["ephy:old"]["opens90"]), (999, 3, 4))
+        self.assertEqual(by["ephy:old"]["created"], 10)
+        self.assertIn("ephy:n4", by)
+        self.assertIsNone(by["ephy:n4"]["opened"])
+
     def test_open_doc_adds_a_browser_tab_in_the_focused_pane(self):
         calls = []
         def rpc(m, p, timeout=5):
