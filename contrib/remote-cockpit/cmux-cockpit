@@ -588,26 +588,47 @@ def ship_doc_opens(host, sent):
     return changed
 
 
-def doc_opens_loop(host, wake):
-    """Every DOC_OPENS_EVERY seconds, and a few seconds after a sidebar click.
-    One feeder per host does it (several cockpit tabs may share a host)."""
-    lock_path = CONFIG_ROOT / host / "doc-opens.lock"
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock = open(lock_path, "w")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
-    sent = {}
-    while True:
+def doc_opens_tick(host, st, now=None):
+    """One pass of the shipper. Several cockpit tabs can share a host: the
+    feeder holding the lock ships, the others keep trying so one takes over
+    when it exits. Ships every DOC_OPENS_EVERY seconds, and a few seconds
+    after a sidebar click in any tab (the shared click log changed)."""
+    now = time.time() if now is None else now
+    if st.get("lock") is None:
         try:
-            ship_doc_opens(host, sent)
-        except Exception:
-            pass
-        wake.wait(DOC_OPENS_EVERY)
-        if wake.is_set():
-            wake.clear()
-            time.sleep(5)  # a click: let Chrome write its visit first
+            path = CONFIG_ROOT / host / "doc-opens.lock"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            f = open(path, "w")
+        except OSError:
+            return
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st["lock"] = f
+        except OSError:
+            f.close()
+            return
+    try:
+        clicks = doc_clicks_path(host).stat().st_mtime
+    except OSError:
+        clicks = None
+    clicked = "shipped" in st and clicks != st.get("clicks")
+    if not clicked and now - st.get("shipped", -DOC_OPENS_EVERY) < DOC_OPENS_EVERY:
+        return
+    if clicked:
+        time.sleep(5)  # let Chrome write its visit first
+    st["clicks"] = clicks
+    try:
+        ship_doc_opens(host, st.setdefault("sent", {}))
+    except Exception:
+        pass
+    st["shipped"] = now
+
+
+def doc_opens_loop(host):
+    st = {}
+    while True:
+        doc_opens_tick(host, st)
+        time.sleep(5)
 
 
 def set_default_terminal(ws, host):
@@ -2386,9 +2407,8 @@ def cmd_feeder(a):
             time.sleep(30)
 
     threading.Thread(target=ping, daemon=True).start()
-    opens_wake = threading.Event()
     if DOC_OPENS:
-        threading.Thread(target=doc_opens_loop, args=(host, opens_wake), daemon=True).start()
+        threading.Thread(target=doc_opens_loop, args=(host,), daemon=True).start()
     try:
         tree_data = json.loads((rt / "tree.json").read_text())
     except (OSError, ValueError):
@@ -2458,11 +2478,9 @@ def cmd_feeder(a):
         elif verb == "opendoc":  # Docs tab: open the page as a browser tab in the focused pane
             if open_doc(host, tab, arg):
                 log_doc_click(host, arg, "opendoc")
-                opens_wake.set()
         elif verb == "openext" and doc_url_ok(arg):  # Docs tab: open in the default browser
             subprocess.run(["open", arg], check=False)
             log_doc_click(host, arg, "openext")
-            opens_wake.set()
         elif verb == "doctab" and arg in ("recent", "new", "popular", "all"):
             st["docTab"] = arg
             save_state(host, tab, st)
@@ -2667,7 +2685,7 @@ def cmd_feeder(a):
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
             "mode": st.get("mode") or "sessions",
-            "docTab": st.get("docTab") or "recent",
+            "docTab": st.get("docTab"),  # None until chosen: the sidebar picks Recent, or All without history
             "fontScale": font["scale"],
             "open": st["open"],
             "view": st["view"],

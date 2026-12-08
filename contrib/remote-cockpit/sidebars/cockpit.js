@@ -96,7 +96,8 @@ const docRows = () => docLists()?.all ?? null; // the All tree
 // (opened 2+ times in 30 days), All (project / topic tree). Open history comes
 // from the host's als (your Chrome visits and sidebar clicks).
 const [docTabLocal, setDocTabLocal] = signal(null);
-const docTab = () => docTabLocal() ?? feed()?.docTab ?? "recent";
+// Until you pick one: Recent, or All when the host has no open history yet.
+const docTab = () => docTabLocal() ?? feed()?.docTab ?? (docLists()?.recent?.length ? "recent" : "all");
 const sessionTabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
 const tabRows = computed(() => (onDocs() ? docLists()?.[docTab()] ?? null : sessionTabRows()));
 const allRows = computed(() => {
@@ -747,7 +748,8 @@ function tabs() {
     { id: "all", label: "All", hint: "Every page by project and topic (the newest few hundred)" },
   ];
   return HStack({ spacing: 2 }, [
-    ForEach({ items: () => (onDocs() ? DOC_TABS : TABS), key: (t) => "t:" + t.id }, (t) => tab(t().id, t().label, t().hint)),
+    // Keys differ per mode: a reused row would keep the other mode's tooltip.
+    ForEach({ items: () => (onDocs() ? DOC_TABS : TABS), key: (t) => (DOC_TABS.includes(t) ? "d:" : "s:") + t.id }, (t) => tab(t().id, t().label, t().hint)),
     Text(() => {
       if (!onDocs()) return "";
       const d = docsFeed();
