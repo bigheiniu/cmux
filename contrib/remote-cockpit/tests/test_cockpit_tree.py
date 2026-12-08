@@ -747,7 +747,7 @@ class Docs(Base):
         ])
         db.commit()
         db.close()
-        got = list(self.ck.chrome_doc_visits(path, days=1, now=1100))
+        got = list(self.ck.chrome_doc_visits(path, days=1, now=87000))
         self.assertEqual(got, [{"src": "chrome:Default", "ts": 1000.0, "url": "https://ephy.amazon.dev/abc/x", "tr": 6}])
 
     def test_remote_load_docs_reads_open_history_from_the_als_view(self):
@@ -760,7 +760,10 @@ class Docs(Base):
                          "summary TEXT, tags TEXT, project TEXT, folder TEXT, cluster TEXT, cwd TEXT, tmux TEXT, "
                          "created REAL, updated REAL, gone INTEGER);"
                          "CREATE TABLE doc_opens(key TEXT, opened REAL, opens_7d INT, opens_30d INT, opens_90d INT, opens_all INT);"
-                         "CREATE VIEW docs AS SELECT a.*, o.opened, o.opens_7d, o.opens_30d, o.opens_90d, o.opens_all "
+                         # als's real view: no cwd / tmux columns
+                         "CREATE VIEW docs AS SELECT a.key, a.system, a.url, a.title, a.raw_title, a.summary, a.tags, "
+                         "a.project, a.cluster, a.folder, a.created, a.updated, o.opened, "
+                         "COALESCE(o.opens_30d, 0) AS opens_30d, COALESCE(o.opens_90d, 0) AS opens_90d "
                          "FROM artifacts a LEFT JOIN doc_opens o ON o.key = a.key WHERE a.gone = 0;")
         db.execute("INSERT INTO artifacts VALUES('ephy:old','ephy','https://ephy.amazon.dev/old/x','Old','', '', '[]',"
                    "'p','', 'c','', '', 10, 20, 0)")

@@ -362,7 +362,7 @@ def parse_find_result(res, req_id, known):
 # ---------------------------------------------------------------- docs ----
 # The Docs tab lists what agents published (Ephy / HTMLBin / Pippin), read from
 # the host's als index (~/workspace/artifact-index, ~/.artifacts/index.db).
-DOC_HOSTS = ("ephy.amazon.dev", "pippin.amazon.dev", "htmlbin.beta.harmony.a2z.com")
+DOC_HOSTS = ("ephy.amazon.dev", "pippin.amazon.dev", "htmlbin.harmony.a2z.com", "htmlbin.beta.harmony.a2z.com")
 DOC_SYSTEM_GLYPH = {"ephy": "E", "ephy-site": "S", "htmlbin": "H", "pippin": "P"}
 
 
@@ -376,13 +376,35 @@ def doc_url_ok(url):
     return u.scheme == "https" and (u.hostname or "") in DOC_HOSTS
 
 
+def unique_docs(docs):
+    """Live docs with an openable link, one per link: the catalog can hold one
+    page under two keys (HTMLBin's URL and path forms)."""
+    out, seen = [], set()
+    for d in docs or []:
+        if isinstance(d, dict) and doc_url_ok(d.get("url")) and d["url"] not in seen:
+            seen.add(d["url"])
+            out.append(d)
+    return out
+
+
+def doc_row(d, level, anc, age_text, detail=True):
+    """A doc row; the flat tab lists leave out the summary and tags (the
+    sidebar takes them from the All tree) to keep the feed small."""
+    row = {"id": "doc:" + str(d.get("key") or d["url"]), "kind": "doc", "level": level, "anc": anc,
+            "name": d.get("title") or d["url"], "url": d["url"],
+            "glyph": DOC_SYSTEM_GLYPH.get(d.get("system"), "?"), "tmux": d.get("tmux") or "",
+            "summary": d.get("summary") or "", "tags": d.get("tags") or "",
+            "ts": int(d.get("ts") or 0), "age": age_text}
+    if not detail:
+        del row["summary"], row["tags"]
+    return row
+
+
 def docs_rows(docs, now):
     """Rows for the Docs tab: project folders, topic folders, then docs, each
     level newest first. Every row carries its ancestor folders (`anc`)."""
     projects = {}
-    for d in docs or []:
-        if not isinstance(d, dict) or not doc_url_ok(d.get("url")):
-            continue
+    for d in unique_docs(docs):
         projects.setdefault(d.get("project") or "misc", {}).setdefault(d.get("cluster") or "-", []).append(d)
     newest = lambda ds: max(int(x.get("ts") or 0) for x in ds)
     rows = []
@@ -395,12 +417,30 @@ def docs_rows(docs, now):
             rows.append({"id": tpath, "kind": "folder", "path": tpath, "name": topic, "level": 1,
                          "anc": [ppath], "count": len(ds)})
             for d in sorted(ds, key=lambda x: -int(x.get("ts") or 0)):
-                rows.append({"id": "doc:" + str(d.get("key") or d["url"]), "kind": "doc", "level": 2,
-                             "anc": [ppath, tpath], "name": d.get("title") or d["url"], "url": d["url"],
-                             "glyph": DOC_SYSTEM_GLYPH.get(d.get("system"), "?"), "tmux": d.get("tmux") or "",
-                             "summary": d.get("summary") or "", "tags": d.get("tags") or "",
-                             "ts": int(d.get("ts") or 0), "age": age(max(0, now - int(d.get("ts") or now)))})
+                rows.append(doc_row(d, 2, [ppath, tpath], age(max(0, now - int(d.get("ts") or now)))))
     return rows
+
+
+# The Docs tabs besides All. "Opened" is the user's own open history, which the
+# host's als owner keeps (Chrome visits and cockpit clicks, see ship_doc_opens).
+DOC_TAB_MAX = 60
+_num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def docs_tabs(docs, now):
+    """Flat lists for the Recent (last opened), New (created) and Popular
+    (opened 2+ times in 30 days) tabs, at most DOC_TAB_MAX each."""
+    docs = unique_docs(docs)
+    since = lambda t: age(max(0, int(now - t)))
+    opened = sorted((d for d in docs if _num(d.get("opened"))), key=lambda d: -_num(d["opened"]))
+    new = sorted(docs, key=lambda d: -_num(d.get("created") or d.get("ts")))
+    hot = sorted((d for d in docs if _num(d.get("opens30")) >= 2),
+                 key=lambda d: (-_num(d["opens30"]), -_num(d.get("opens90")), -_num(d.get("opened"))))
+    return {
+        "recent": [doc_row(d, 0, [], since(_num(d["opened"])), False) for d in opened[:DOC_TAB_MAX]],
+        "new": [doc_row(d, 0, [], since(_num(d.get("created") or d.get("ts"))), False) for d in new[:DOC_TAB_MAX]],
+        "popular": [doc_row(d, 0, [], f"{int(_num(d['opens30']))}\u00d7", False) for d in hot[:DOC_TAB_MAX]],
+    }
 
 
 DOCS_FEED_KEY = "cockpit-docs"  # its own feed value: cmux caps each value at 512KB
@@ -413,17 +453,20 @@ def feed_bytes(value):
 
 
 def docs_feed(docs, now, budget=DOCS_FEED_BUDGET):
-    """The Docs tab feed: rows, whether the host has an index, and how many of
-    the oldest docs were left out to stay under `budget` bytes."""
+    """The Docs feed: the All tree, the Recent / New / Popular lists, whether
+    the host has an index, and how many of the oldest docs the tree left out to
+    stay under `budget` bytes (the tab lists are small and always kept)."""
     if docs is None:
-        return {"has": False, "rows": [], "dropped": 0, "rev": ""}
-    docs = sorted((d for d in docs if isinstance(d, dict)), key=lambda d: -int(d.get("ts") or 0))
+        return {"has": False, "rows": [], "recent": [], "new": [], "popular": [], "dropped": 0, "rev": ""}
+    docs = sorted(unique_docs(docs), key=lambda d: -int(d.get("ts") or 0))
+    tabs = docs_tabs(docs, now)
     keep = len(docs)
     while True:
-        feed = {"has": True, "rows": docs_rows(docs[:keep], now), "dropped": len(docs) - keep}
+        feed = {"has": True, "rows": docs_rows(docs[:keep], now), **tabs, "dropped": len(docs) - keep}
         if keep == 0 or feed_bytes(feed) <= budget - 64:
             # The sidebar rebuilds its search index only when this changes.
-            feed["rev"] = hashlib.sha1(json.dumps(feed["rows"], sort_keys=True).encode()).hexdigest()[:16]
+            body = [feed[k] for k in ("rows", "recent", "new", "popular")]
+            feed["rev"] = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
             return feed
         keep = int(keep * 0.85)
 
@@ -443,6 +486,128 @@ def open_doc(host, tab, url):
         return False
     return cmux_rpc_json("surface.create", {"workspace_id": ws, "pane_id": pane["id"], "type": "browser",
                                             "url": url, "focus": True}) is not None
+
+
+# Open history for the Docs tabs. The host's als owns it (OPEN_HISTORY.md in
+# ~/workspace/artifact-index): this side only sends what was opened on the Mac,
+# filtered to the doc hosts here (no titles, no other sites), to
+# ~/.artifacts/opens/ on the host. COCKPIT_DOC_OPENS=0 turns it off.
+DOC_OPENS = os.environ.get("COCKPIT_DOC_OPENS", "1") != "0"
+DOC_OPENS_EVERY = 600
+CHROME_EPOCH = 11644473600  # seconds from 1601-01-01 to 1970-01-01
+CHROME_OPEN_TRANSITIONS = {0, 1, 2, 6, 8}  # link, typed, bookmark, `open <url>`, reload
+AUTH_MARKERS = ("id_token", "access_token", "redirect_uri", "code=", "state=")
+
+
+def doc_clicks_path(host):
+    return CONFIG_ROOT / host / "doc-clicks.jsonl"
+
+
+def log_doc_click(host, url, how, now=None):
+    """A doc opened from the sidebar (opendoc / openext), for Recent / Popular."""
+    if not doc_url_ok(url):
+        return
+    p = doc_clicks_path(host)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        line = {"src": "bmux", "ts": round(now if now is not None else time.time(), 3), "url": url, "how": how}
+        with open(p, "a") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def chrome_doc_visits(history, days=90, now=None, profile="Default"):
+    """Visits in Chrome's History (copied first: Chrome locks it) to doc pages
+    the user opened in the last `days`, oldest first."""
+    import sqlite3
+    import tempfile
+    from urllib.parse import urlsplit
+    now = time.time() if now is None else now
+    since = int((now - days * 86400 + CHROME_EPOCH) * 1e6)
+    with tempfile.TemporaryDirectory(prefix="cockpit-history-") as tmp:
+        copy = os.path.join(tmp, "History")
+        shutil.copyfile(history, copy)
+        db = sqlite3.connect("file:" + copy + "?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT v.visit_time, v.transition, u.url FROM visits v JOIN urls u ON u.id = v.url "
+                              "WHERE v.visit_time >= ? ORDER BY v.visit_time", (since,)).fetchall()
+        finally:
+            db.close()
+    for vt, tr, url in rows:
+        try:
+            u = urlsplit(url)
+        except ValueError:
+            continue
+        if (u.hostname or "").lower() not in DOC_HOSTS or (tr & 0xFF) not in CHROME_OPEN_TRANSITIONS:
+            continue
+        if any(m in (u.query + "#" + u.fragment).lower() for m in AUTH_MARKERS):
+            continue
+        yield {"src": "chrome:" + profile, "ts": round(vt / 1e6 - CHROME_EPOCH, 3),
+               "url": url.split("#", 1)[0], "tr": tr & 0xFF}
+
+
+def ship_doc_opens(host, sent):
+    """Send the Chrome snapshot and the click log to the host when either
+    changed, then have als fold them in. `sent` remembers what went last time."""
+    history = Path.home() / "Library/Application Support/Google/Chrome/Default/History"
+    files = {}
+    try:
+        if history.exists():
+            files["chrome-Default.jsonl"] = "".join(json.dumps(v, ensure_ascii=False) + "\n"
+                                                    for v in chrome_doc_visits(history))
+    except Exception:
+        pass
+    try:
+        files["bmux-clicks.jsonl"] = doc_clicks_path(host).read_text()
+    except OSError:
+        pass
+    changed = False
+    for name, body in files.items():
+        digest = hashlib.sha1(body.encode()).hexdigest()
+        if sent.get(name) == digest:
+            continue
+        # Written under a temp name, then renamed: als reads only complete *.jsonl files.
+        remote = ("[ -d ~/.artifacts ] || exit 0; mkdir -p ~/.artifacts/opens && "
+                  f"cat > ~/.artifacts/opens/.{name}.tmp && mv -f ~/.artifacts/opens/.{name}.tmp ~/.artifacts/opens/{name}")
+        try:
+            ok = subprocess.run(ssh_cmd(host) + [remote], input=body.encode(), capture_output=True,
+                                timeout=60, env=ssh_env()).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if ok:
+            sent[name] = digest
+            changed = True
+    if changed:
+        try:
+            subprocess.run(ssh_cmd(host) + ["[ -f ~/workspace/artifact-index/als.py ] && "
+                                            "python3 -I -B ~/workspace/artifact-index/als.py --opens-ingest"],
+                           capture_output=True, timeout=60, env=ssh_env())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return changed
+
+
+def doc_opens_loop(host, wake):
+    """Every DOC_OPENS_EVERY seconds, and a few seconds after a sidebar click.
+    One feeder per host does it (several cockpit tabs may share a host)."""
+    lock_path = CONFIG_ROOT / host / "doc-opens.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(lock_path, "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return
+    sent = {}
+    while True:
+        try:
+            ship_doc_opens(host, sent)
+        except Exception:
+            pass
+        wake.wait(DOC_OPENS_EVERY)
+        if wake.is_set():
+            wake.clear()
+            time.sleep(5)  # a click: let Chrome write its visit first
 
 
 def set_default_terminal(ws, host):
@@ -2221,6 +2386,9 @@ def cmd_feeder(a):
             time.sleep(30)
 
     threading.Thread(target=ping, daemon=True).start()
+    opens_wake = threading.Event()
+    if DOC_OPENS:
+        threading.Thread(target=doc_opens_loop, args=(host, opens_wake), daemon=True).start()
     try:
         tree_data = json.loads((rt / "tree.json").read_text())
     except (OSError, ValueError):
@@ -2288,9 +2456,16 @@ def cmd_feeder(a):
         elif verb == "findclear":
             find_state.clear()
         elif verb == "opendoc":  # Docs tab: open the page as a browser tab in the focused pane
-            open_doc(host, tab, arg)
+            if open_doc(host, tab, arg):
+                log_doc_click(host, arg, "opendoc")
+                opens_wake.set()
         elif verb == "openext" and doc_url_ok(arg):  # Docs tab: open in the default browser
             subprocess.run(["open", arg], check=False)
+            log_doc_click(host, arg, "openext")
+            opens_wake.set()
+        elif verb == "doctab" and arg in ("recent", "new", "popular", "all"):
+            st["docTab"] = arg
+            save_state(host, tab, st)
         elif verb == "put" and arg:
             auto_place(host, tab, arg)
         elif verb == "putin":  # putin:<leaf or #N>:<name>
@@ -2492,6 +2667,7 @@ def cmd_feeder(a):
             "previews": previews_out,
             "treeView": st.get("treeView") or "all",
             "mode": st.get("mode") or "sessions",
+            "docTab": st.get("docTab") or "recent",
             "fontScale": font["scale"],
             "open": st["open"],
             "view": st["view"],
@@ -2756,9 +2932,13 @@ ALS_HOME = os.path.join(HOME, "workspace", "artifact-index")
 ALS_DB = os.path.join(os.environ.get("ARTIFACT_INDEX_HOME", os.path.join(HOME, ".artifacts")), "index.db")
 DOCS_MAX = 400
 
+DOC_TAB_MAX = 60
+
 def load_docs():
-    """The newest published artifacts from the als index, read-only; None when
-    there is no index. Project falls back like `als`: folder, then cwd."""
+    """Published artifacts from the als index, read-only; None when there is no
+    index: the newest DOCS_MAX, plus the ones the Recent / New / Popular tabs
+    need (opened, opened often, or newly created) when als keeps open history
+    (its `docs` view). Project falls back like `als`: folder, then cwd."""
     import sqlite3
     if not os.path.exists(ALS_DB):
         return None
@@ -2773,11 +2953,35 @@ def load_docs():
         if sys.path and sys.path[0] == ALS_HOME:
             sys.path.pop(0)
     db = sqlite3.connect("file:" + ALS_DB + "?mode=ro", uri=True, timeout=5)
+    cols = ("key, system, url, title, raw_title, summary, tags, project, folder, cluster, "
+            "cwd, tmux, created, updated")
     try:
         db.row_factory = sqlite3.Row
-        rows = db.execute("SELECT key, system, url, title, raw_title, summary, tags, project, folder, cluster, "
-                          "cwd, tmux, created, updated FROM artifacts WHERE gone=0 "
-                          "ORDER BY COALESCE(updated, created) DESC LIMIT ?", (DOCS_MAX,)).fetchall()
+        has_opens = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='docs'").fetchone()
+        if has_opens:
+            # Open counts from als's `docs` view (its contract), the rest from artifacts.
+            q = ("SELECT " + ", ".join("a." + c.strip() for c in cols.split(",")) +
+                 ", o.opened, o.opens_30d, o.opens_90d FROM docs o JOIN artifacts a ON a.key = o.key ")
+            picks = [q + "ORDER BY COALESCE(a.updated, a.created) DESC LIMIT ?",
+                     q + "WHERE o.opened IS NOT NULL ORDER BY o.opened DESC LIMIT ?",
+                     q + "WHERE o.opens_30d >= 2 ORDER BY o.opens_30d DESC, o.opens_90d DESC LIMIT ?",
+                     q + "ORDER BY a.created DESC LIMIT ?"]
+            limits = [DOCS_MAX, DOC_TAB_MAX * 2, DOC_TAB_MAX * 2, DOC_TAB_MAX * 2]
+        else:
+            picks, limits = ["SELECT " + cols + " FROM artifacts WHERE gone=0 "
+                             "ORDER BY COALESCE(updated, created) DESC LIMIT ?"], [DOCS_MAX]
+        plain = ["SELECT " + cols + " FROM artifacts WHERE gone=0 "
+                 "ORDER BY COALESCE(updated, created) DESC LIMIT ?"]
+        rows, seen = [], set()
+        try:
+            batches = [db.execute(sql, (n,)).fetchall() for sql, n in zip(picks, limits)]
+        except sqlite3.Error:  # als changed its view: still list the docs, without open history
+            batches = [db.execute(plain[0], (DOCS_MAX,)).fetchall()]
+        for batch in batches:
+            for r in batch:
+                if r["key"] not in seen:
+                    seen.add(r["key"])
+                    rows.append(r)
     finally:
         db.close()
     out = []
@@ -2790,11 +2994,15 @@ def load_docs():
             proj = r["project"] or r["folder"] or project_of_cwd(r["cwd"] or "") or "misc"
         except Exception:
             proj = r["project"] or r["folder"] or "misc"
+        opened = r["opened"] if "opened" in r.keys() else None
         out.append({"key": r["key"], "system": r["system"], "url": r["url"],
                     "title": (r["title"] or r["raw_title"] or r["url"] or "")[:120],
                     "summary": (r["summary"] or "")[:160], "tags": tags[:120], "project": proj,
                     "cluster": r["cluster"] or "-", "tmux": r["tmux"] or "",
-                    "ts": int(r["updated"] or r["created"] or 0)})
+                    "ts": int(r["updated"] or r["created"] or 0), "created": int(r["created"] or 0),
+                    "opened": int(opened) if opened else None,
+                    "opens30": int(r["opens_30d"] or 0) if "opens_30d" in r.keys() else 0,
+                    "opens90": int(r["opens_90d"] or 0) if "opens_90d" in r.keys() else 0})
     return out
 
 def tree_loop(script, find_sess=None):

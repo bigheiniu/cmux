@@ -52,8 +52,10 @@ const RECENT = "\u25f7"; // "Recent": sessions opened in the last 24h; always op
 const AGENT_GLYPH = { working: "\u25D0", waiting: "\u25C6", done: "\u2713" };
 const AGENT_COLOR = { working: "#5A8DEE", waiting: "orange", done: "green" };
 const DOC_COLOR = { E: "#5A8DEE", S: "#30B0C7", H: "orange", P: "#AF52DE" };
-const docHelp = (row) =>
-  [row.name, row.summary, row.tags && `# ${row.tags}`, row.tmux && `from tmux ${row.tmux}`, row.url].filter(Boolean).join("\n");
+const docHelp = (row) => {
+  const full = docById().get(row.id) ?? row; // tab lists leave the summary to the All tree
+  return [row.name, full.summary, full.tags && `# ${full.tags}`, row.tmux && `from tmux ${row.tmux}`, row.url].filter(Boolean).join("\n");
+};
 const folderOf = (r) => (r.anc ?? [])[(r.anc ?? []).length - 1];
 // Tree tabs: Recent (by time), Hot (last 48h by topic, grouped by the tls
 // agent), All (the tmux-groups.conf folders). Switching is local and instant.
@@ -80,15 +82,23 @@ const onDocs = () => sidebarMode() === "docs";
 // The docs list is large: keep the same array until the feeder's revision
 // changes (signals skip writes of the same value), so feed pushes and
 // keystrokes don't rebuild it.
-let docsCache = { rev: undefined, rows: null };
-const docRows = computed(() => {
+let docsCache = { rev: undefined, lists: null };
+const docLists = computed(() => {
   const f = docsFeed();
   if (!f) return null;
-  if (f.rev !== docsCache.rev || !f.rev) docsCache = { rev: f.rev, rows: f.rows ?? [] };
-  return docsCache.rows;
+  if (f.rev !== docsCache.rev || !f.rev) {
+    docsCache = { rev: f.rev, lists: { all: f.rows ?? [], recent: f.recent ?? [], new: f.new ?? [], popular: f.popular ?? [] } };
+  }
+  return docsCache.lists;
 });
+const docRows = () => docLists()?.all ?? null; // the All tree
+// Docs tabs: Recent (pages you opened, last first), New (created), Popular
+// (opened 2+ times in 30 days), All (project / topic tree). Open history comes
+// from the host's als (your Chrome visits and sidebar clicks).
+const [docTabLocal, setDocTabLocal] = signal(null);
+const docTab = () => docTabLocal() ?? feed()?.docTab ?? "recent";
 const sessionTabRows = pick(() => feed()?.[TAB_ROWS[treeTab()]] ?? feed()?.rows);
-const tabRows = computed(() => (onDocs() ? docRows() : sessionTabRows()));
+const tabRows = computed(() => (onDocs() ? docLists()?.[docTab()] ?? null : sessionTabRows()));
 const allRows = computed(() => {
   let rows = tabRows() ?? [];
   if (onDocs() || treeTab() !== "all") return rows; // refiling by drag only makes sense in the folder tree
@@ -125,11 +135,19 @@ const fuzzy = (q, name) => {
 // project or topic (title hits first), newest first within each rank.
 const everyRow = pick(() => feed()?.rows);
 const DOC_RESULTS_MAX = 80;
+// Every doc any Docs tab carries, once: the All tree's rows (with summary and
+// tags) first, then pages only a tab list has (older but opened).
+const docUniverse = computed(() => {
+  const l = docLists();
+  if (!l) return [];
+  const out = l.all.filter((r) => r.kind === "doc");
+  const seen = new Set(out.map((r) => r.id));
+  for (const r of [...l.recent, ...l.popular, ...l.new]) if (!seen.has(r.id)) { seen.add(r.id); out.push(r); }
+  return out;
+});
 const docIndex = computed(() => {
-  const rows = docRows() ?? [];
-  const names = new Map(rows.filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
-  return rows
-    .filter((r) => r.kind === "doc")
+  const names = new Map((docRows() ?? []).filter((r) => r.kind === "folder").map((r) => [r.path, r.name]));
+  return docUniverse()
     .map((r) => {
       const tmux = (r.tmux ?? "").toLowerCase();
       return {
@@ -191,7 +209,7 @@ const findFeed = () => {
   const f = rawFindFeed();
   return f && (f.kind ?? "sessions") === (onDocs() ? "docs" : "sessions") ? f : null;
 };
-const docById = computed(() => new Map((docRows() ?? []).filter((r) => r.kind === "doc").map((r) => [r.id, r])));
+const docById = computed(() => new Map(docUniverse().map((r) => [r.id, r])));
 const navItems = computed(() => {
   if (!query().trim()) {
     return visibleRows().map((r) => ({ key: "l:" + r.id, row: r }));
@@ -694,37 +712,49 @@ function views() {
 }
 
 function tabs() {
+  const current = () => (onDocs() ? docTab() : treeTab());
   const tab = (id, label, hint) =>
     Text(label)
       .font(fs(11))
       .lineLimit(1)
       .fixedSize()
-      .weight(() => (treeTab() === id ? "semibold" : "regular"))
-      .color(() => (treeTab() === id ? "accent" : "secondary"))
+      .weight(() => (current() === id ? "semibold" : "regular"))
+      .color(() => (current() === id ? "accent" : "secondary"))
       .paddingHorizontal(8)
       .paddingVertical(2)
-      .background(() => (treeTab() === id ? "#5A8DEE26" : null))
+      .background(() => (current() === id ? "#5A8DEE26" : null))
       .cornerRadius(5)
       .cursor("pointer")
       .help(hint)
       .onTap(() => {
-        setTabLocal(id);
-        send(`treeview:${id}`);
+        if (onDocs()) {
+          setDocTabLocal(id);
+          send(`doctab:${id}`);
+        } else {
+          setTabLocal(id);
+          send(`treeview:${id}`);
+        }
       });
   const TABS = [
     { id: "recent", label: "Recent", hint: "Sessions you opened in the last 24h, most recent first" },
     { id: "hot", label: "Hot", hint: "Sessions opened in the last 48h, grouped by topic (the regroup button asks the tls agent)" },
     { id: "all", label: "All", hint: "All folders (tmux-groups.conf)" },
   ];
+  const DOC_TABS = [
+    { id: "recent", label: "Recent", hint: "Pages you opened (Chrome or this sidebar), last opened first" },
+    { id: "new", label: "New", hint: "Pages your agents published, newest first" },
+    { id: "popular", label: "Popular", hint: "Pages you opened 2+ times in the last 30 days, most opened first" },
+    { id: "all", label: "All", hint: "Every page by project and topic (the newest few hundred)" },
+  ];
   return HStack({ spacing: 2 }, [
-    ForEach({ items: () => (onDocs() ? [] : TABS), key: (t) => t.id }, (t) => tab(t().id, t().label, t().hint)),
+    ForEach({ items: () => (onDocs() ? DOC_TABS : TABS), key: (t) => "t:" + t.id }, (t) => tab(t().id, t().label, t().hint)),
     Text(() => {
       if (!onDocs()) return "";
       const d = docsFeed();
-      if (!d) return "DOCS";
-      if (!d.has) return "DOCS \u00b7 no als index on the host";
-      const n = (d.rows ?? []).filter((r) => r.kind === "doc").length;
-      return `DOCS \u00b7 ${n}${d.dropped ? ` (+${d.dropped} older)` : ""}`;
+      if (!d) return "";
+      if (!d.has) return "no als index on the host";
+      const n = (tabRows() ?? []).filter((r) => r.kind === "doc").length;
+      return docTab() === "all" && d.dropped ? `${n} (+${d.dropped})` : `${n}`;
     })
       .font(fs(10))
       .weight("semibold")
