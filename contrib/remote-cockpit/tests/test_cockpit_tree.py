@@ -541,6 +541,28 @@ class DefaultTerminal(Base):
         self.assertIn("-T", argv)
         self.assertTrue(any(a.startswith("ControlPath=") and a != "ControlPath=none" for a in argv))
 
+    def test_only_ensure_master_creates_the_master(self):
+        # After a drop, every stream and pane reconnects at once. If any of them
+        # may become the master (ControlMaster=auto) the losers print
+        # "ControlSocket ... already exists, disabling multiplexing" into the
+        # pane and leave a stray unmultiplexed connection behind.
+        self.assertIn("ControlMaster=no", self.ck.ssh_cmd("dev02"))
+        runs = []
+        def run(argv, **kw):
+            runs.append((argv, kw))
+            class R:
+                returncode = 0 if "-fN" in argv or len(runs) > 2 else 255
+            return R()
+        self.ck.subprocess.run = run
+        self.ck.CM_DIR = Path(self.tmp.name) / "cm"
+        self.assertTrue(self.ck.ensure_master("dev02"))
+        start = next(a for a, kw in runs if "-fN" in a)
+        kw = next(kw for a, kw in runs if "-fN" in a)
+        self.assertIn("ControlMaster=yes", start)
+        self.assertIn("ControlPersist=600", start)
+        self.assertNotIn(None, (kw.get("stderr"),))  # never into the pane
+        self.assertTrue((self.ck.CM_DIR / "dev02.lock").exists())  # one at a time across processes
+
     def test_set_default_terminal_targets_the_workspace(self):
         calls = []
         orig = self.ck.cmux_rpc_json
