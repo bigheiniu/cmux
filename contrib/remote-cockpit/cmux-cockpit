@@ -297,14 +297,16 @@ def state_mtime(host, tab):
 
 # ------------------------------------------------------------------ ssh ----
 
-def ssh_cmd(host, *, tty_=False, master="auto"):
+def ssh_cmd(host, *, tty_=False):
     CM_DIR.mkdir(parents=True, exist_ok=True)
     # Interactive terminals ride the feeder's master when it is up (a fresh
     # connection through the proxy takes ~1.5s; window resizes do reach the
     # remote over the master) but never become the master themselves, so
     # closing a terminal can't take the shared connection down with it.
-    mux = (["-o", "ControlMaster=no", "-o", f"ControlPath={CM_DIR}/%C"] if tty_ else
-           ["-o", f"ControlMaster={master}", "-o", f"ControlPath={CM_DIR}/%C", "-o", "ControlPersist=600"])
+    # Nothing but ensure_master creates the master: after a drop every stream
+    # and pane reconnects at once, and racing ControlMaster=auto leaves losers
+    # printing "ControlSocket ... already exists" on their own slow connection.
+    mux = ["-o", "ControlMaster=no", "-o", f"ControlPath={CM_DIR}/%C"]
     return [
         "ssh", "-tt" if tty_ else "-T",
         *mux,
@@ -645,26 +647,38 @@ def ssh_env():
 
 
 def ensure_master(host, timeout=40):
-    check = ssh_cmd(host)[:-1] + ["-O", "check", host]
-    if subprocess.run(check, capture_output=True).returncode == 0:
-        return True
-    try:
-        return subprocess.run(ssh_cmd(host)[:-1] + ["-fN", host], stdin=subprocess.DEVNULL,
-                              timeout=timeout, env=ssh_env()).returncode == 0
-    except subprocess.TimeoutExpired:
-        return False
+    """Bring up the shared ControlMaster if it is down: one process at a time
+    (a lock across feeders and panes), quietly (never into a pane), and a
+    stale socket left by a dead master is cleared first."""
+    import fcntl
+    CM_DIR.mkdir(parents=True, exist_ok=True)
+    base = ssh_cmd(host)[:-1]
+    check = lambda: subprocess.run(base + ["-O", "check", host], capture_output=True).returncode == 0
+    with open(CM_DIR / f"{host}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if check():
+            return True
+        for sock in CM_DIR.iterdir():  # a dead master's socket would make the new one give up multiplexing
+            # Other hosts' masters share the directory: only sockets nobody answers on go.
+            if sock.is_socket() and subprocess.run(["ssh", "-o", f"ControlPath={sock}", "-O", "check", host],
+                                                   capture_output=True).returncode != 0:
+                try:
+                    sock.unlink()
+                except OSError:
+                    pass
+        start = [a if a != "ControlMaster=no" else "ControlMaster=yes" for a in base]
+        try:
+            subprocess.run(start + ["-o", "ControlPersist=600", "-fN", host], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=ssh_env())
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return check()
 
 
 def warm_master(host):
-    """Single-flight master warm-up before a reconnect: after a drop every pane
-    retries on the same backoff, and racing `ControlMaster=auto` leaves some
-    panes on their own unmultiplexed connection (and auth prompt). One pane
-    takes the lock and builds the master; the rest wait and reuse it."""
-    import fcntl
-    CM_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CM_DIR / f"{host}.lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        return ensure_master(host)
+    """Before a reconnect: after a drop every pane retries on the same backoff;
+    one builds the master, the rest wait on its lock and reuse it."""
+    return ensure_master(host)
 
 
 def remote_python(mode, *args):
@@ -2399,6 +2413,7 @@ def cmd_feeder(a):
         while True:
             t = time.time()
             try:
+                ensure_master(host)  # a dropped master comes back within 30s
                 ok = subprocess.run(ssh_cmd(host) + ["true"], capture_output=True, timeout=10,
                                     env=ssh_env()).returncode == 0
             except (OSError, subprocess.TimeoutExpired):
