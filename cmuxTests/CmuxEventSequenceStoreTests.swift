@@ -150,5 +150,14 @@ final class CmuxEventSequenceStoreTests: XCTestCase {
             .appendingPathComponent(".cmuxterm", isDirectory: true).standardizedFileURL.path
         let url = CmuxEventBus.defaultEventLogURL().standardizedFileURL.path
         XCTAssertFalse(url.hasPrefix(home + "/"), url)
+        XCTAssertEqual(
+            CmuxEventBus.defaultEventLogURL(environment: ["CMUX_EVENT_LOG_PATH": "/tmp/x/events.jsonl"]).path,
+            "/tmp/x/events.jsonl"
+        )
+        XCTAssertEqual(
+            CmuxEventBus.defaultEventLogURL(environment: [:]).standardizedFileURL.path,
+            home + "/events.jsonl"
+        )
+        XCTAssertTrue(CmuxEventBus.isUserEventLog(CmuxEventBus.defaultEventLogURL(environment: [:])))
     }
 }

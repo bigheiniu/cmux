@@ -407,8 +407,12 @@ final class CmuxEventBus: @unchecked Sendable {
         deliver(publication)
     }
     private func publishDurableOnPublicationQueue(_ pending: PendingPublish) {
+        lock.lock()
+        let issuedThrough = nextSequence - 1
+        lock.unlock()
+        // Never below an event this bus already holds, whatever the sidecar says.
         guard let sequenceStore,
-              let sequence = sequenceStore.allocate() else {
+              let sequence = sequenceStore.allocate(minimum: issuedThrough) else {
             lock.lock()
             let shouldLog = !sequenceAllocationFailureLogged
             sequenceAllocationFailureLogged = true
@@ -702,10 +706,30 @@ final class CmuxEventBus: @unchecked Sendable {
     }
     #endif
 
-    static func defaultEventLogURL() -> URL {
+    static func defaultEventLogURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let override = environment["CMUX_EVENT_LOG_PATH"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        // Test hosts must not share the user's log: their resets and events
+        // would land in every running cmux's sequence space and replay window.
+        if MacSentryStartupPolicy.isRunningUnderXCTest(environment: environment) {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("cmux-events-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+                .appendingPathComponent("events.jsonl")
+        }
+        return userEventLogURL
+    }
+
+    static var userEventLogURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cmuxterm", isDirectory: true)
             .appendingPathComponent("events.jsonl")
+    }
+
+    static func isUserEventLog(_ url: URL) -> Bool {
+        url.standardizedFileURL.path == userEventLogURL.standardizedFileURL.path
     }
 
     /// Restores the most recent event window from the append-only log.

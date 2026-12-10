@@ -14,6 +14,10 @@ final class CmuxEventSequenceStore: @unchecked Sendable {
     private let blockSize: Int64
     private var nextSequence: Int64 = 0
     private var reservedThrough: Int64 = 0
+    /// Highest sequence this process has leased or been raised to. It only
+    /// grows, so losing the shared sidecar (another process deleting or
+    /// rewriting it) can never make this process reissue lower sequences.
+    private var highWater: Int64 = 0
 
     init(eventLogURL: URL, blockSize: Int = CmuxEventSequenceStore.defaultBlockSize) {
         self.stateURL = eventLogURL.appendingPathExtension("seq")
@@ -27,6 +31,7 @@ final class CmuxEventSequenceStore: @unchecked Sendable {
 
     func raiseHighWater(to minimum: Int64) {
         guard minimum > 0 else { return }
+        highWater = max(highWater, minimum)
         _ = withFileLock {
             let current = readState()
             if minimum > current {
@@ -65,16 +70,21 @@ final class CmuxEventSequenceStore: @unchecked Sendable {
 
 #if DEBUG
     func resetForTesting() {
-        try? FileManager.default.removeItem(at: stateURL)
+        // The default sidecar is shared with every running cmux; deleting it
+        // there corrupts their sequences. Tests must use their own log.
+        if !CmuxEventBus.isUserEventLog(stateURL.deletingPathExtension()) {
+            try? FileManager.default.removeItem(at: stateURL)
+        }
         nextSequence = 0
         reservedThrough = 0
+        highWater = 0
     }
 #endif
 
     private func reserveRange(count: Int64, minimum: Int64) -> (start: Int64, end: Int64)? {
         withFileLock {
             let current = readState()
-            let floor = max(current, minimum)
+            let floor = max(current, minimum, highWater)
             guard floor < Int64.max else { return nil }
             let start = floor + 1
             let (end, overflow) = start.addingReportingOverflow(count - 1)
@@ -84,6 +94,7 @@ final class CmuxEventSequenceStore: @unchecked Sendable {
             } catch {
                 return nil
             }
+            highWater = max(highWater, end)
             return (start: start, end: end)
         } ?? nil
     }
