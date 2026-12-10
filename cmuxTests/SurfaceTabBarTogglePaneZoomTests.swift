@@ -17,6 +17,7 @@ struct SurfaceTabBarTogglePaneZoomTests {
     }
 
     @Test("It is a custom action bound to the pane zoom shortcut, not a copy")
+    @MainActor
     func metadata() {
         let action = CmuxSurfaceTabBarBuiltInAction.togglePaneZoom
         #expect(action.configID == "cmux.togglePaneZoom")
