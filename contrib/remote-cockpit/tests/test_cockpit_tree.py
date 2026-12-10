@@ -547,21 +547,30 @@ class DefaultTerminal(Base):
         # "ControlSocket ... already exists, disabling multiplexing" into the
         # pane and leave a stray unmultiplexed connection behind.
         self.assertIn("ControlMaster=no", self.ck.ssh_cmd("dev02"))
-        runs = []
-        def run(argv, **kw):
-            runs.append((argv, kw))
-            class R:
-                returncode = 0 if "-fN" in argv or len(runs) > 2 else 255
-            return R()
-        self.ck.subprocess.run = run
+        checks, started = [], []
+        import subprocess
+        def run_ssh(argv, timeout, **kw):
+            checks.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if started else 255, b"", b"")
+        class P:
+            def __init__(self, argv, **kw):
+                started.append((argv, kw))
+                self.pid = 0
+            def wait(self, timeout=None):
+                return 0
+        self.ck.run_ssh = run_ssh
+        orig = self.ck.subprocess.Popen
+        self.addCleanup(setattr, self.ck.subprocess, "Popen", orig)
+        self.ck.subprocess.Popen = P
         self.ck.CM_DIR = Path(self.tmp.name) / "cm"
         self.assertTrue(self.ck.ensure_master("dev02"))
-        start = next(a for a, kw in runs if "-fN" in a)
-        kw = next(kw for a, kw in runs if "-fN" in a)
-        self.assertIn("ControlMaster=yes", start)
-        self.assertIn("ControlPersist=600", start)
-        self.assertNotIn(None, (kw.get("stderr"),))  # never into the pane
+        argv, kw = started[0]
+        self.assertIn("ControlMaster=yes", argv)
+        self.assertIn("ControlPersist=600", argv)
+        self.assertEqual(kw.get("stderr"), subprocess.DEVNULL)  # never into the pane
+        self.assertTrue(kw.get("start_new_session"))  # a stuck login can be killed with its proxy
         self.assertTrue((self.ck.CM_DIR / "dev02.lock").exists())  # one at a time across processes
+        self.assertTrue(all(c[-3:] == ["-O", "check", "dev02"] for c in checks))
 
     def test_set_default_terminal_targets_the_workspace(self):
         calls = []

@@ -575,8 +575,7 @@ def ship_doc_opens(host, sent):
         remote = ("[ -d ~/.artifacts ] || exit 0; mkdir -p ~/.artifacts/opens && "
                   f"cat > ~/.artifacts/opens/.{name}.tmp && mv -f ~/.artifacts/opens/.{name}.tmp ~/.artifacts/opens/{name}")
         try:
-            ok = subprocess.run(ssh_cmd(host) + [remote], input=body.encode(), capture_output=True,
-                                timeout=60, env=ssh_env()).returncode == 0
+            ok = run_ssh(ssh_cmd(host) + [remote], timeout=60, input=body.encode()).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
         if ok:
@@ -584,9 +583,8 @@ def ship_doc_opens(host, sent):
             changed = True
     if changed:
         try:
-            subprocess.run(ssh_cmd(host) + ["[ -f ~/workspace/artifact-index/als.py ] && "
-                                            "python3 -I -B ~/workspace/artifact-index/als.py --opens-ingest"],
-                           capture_output=True, timeout=60, env=ssh_env())
+            run_ssh(ssh_cmd(host) + ["[ -f ~/workspace/artifact-index/als.py ] && "
+                                     "python3 -I -B ~/workspace/artifact-index/als.py --opens-ingest"], timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             pass
     return changed
@@ -647,6 +645,34 @@ def ssh_env():
     return env
 
 
+def kill_group(proc):
+    """Kill `proc` and everything in its process group: the ProxyCommand
+    (wssh) an ssh starts outlives it otherwise, holding ssh's pipes open."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_ssh(argv, timeout, input=None, text=False, env=None):
+    """subprocess.run for ssh, safe against a proxy that keeps the pipes:
+    its own process group, killed whole on timeout and once ssh exits.
+    Raises subprocess.TimeoutExpired like subprocess.run."""
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text,
+                            env=env or ssh_env(), start_new_session=True)
+    try:
+        out, err = proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 def ensure_master(host, timeout=40):
     """Bring up the shared ControlMaster if it is down: one process at a time
     (a lock across feeders and panes), quietly (never into a pane), and a
@@ -654,24 +680,40 @@ def ensure_master(host, timeout=40):
     import fcntl
     CM_DIR.mkdir(parents=True, exist_ok=True)
     base = ssh_cmd(host)[:-1]
-    check = lambda: subprocess.run(base + ["-O", "check", host], capture_output=True).returncode == 0
+    def check():  # bounded: a wedged master can leave `-O check` waiting forever
+        try:
+            return run_ssh(base + ["-O", "check", host], timeout=5).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
     with open(CM_DIR / f"{host}.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         if check():
             return True
         for sock in CM_DIR.iterdir():  # a dead master's socket would make the new one give up multiplexing
             # Other hosts' masters share the directory: only sockets nobody answers on go.
-            if sock.is_socket() and subprocess.run(["ssh", "-o", f"ControlPath={sock}", "-O", "check", host],
-                                                   capture_output=True).returncode != 0:
+            if not sock.is_socket():
+                continue
+            try:
+                alive = run_ssh(["ssh", "-o", f"ControlPath={sock}", "-O", "check", host], timeout=5).returncode == 0
+            except subprocess.TimeoutExpired:
+                alive = False
+            if not alive:
                 try:
                     sock.unlink()
                 except OSError:
                     pass
         start = [a if a != "ControlMaster=no" else "ControlMaster=yes" for a in base]
+        try:  # -f: ssh backgrounds itself once authenticated; a stuck login is killed whole
+            proc = subprocess.Popen(start + ["-o", "ControlPersist=600", "-fN", host], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ssh_env(),
+                                    start_new_session=True)
+        except OSError:
+            return False
         try:
-            subprocess.run(start + ["-o", "ControlPersist=600", "-fN", host], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=ssh_env())
-        except (OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_group(proc)
+            proc.wait()
             return False
         return check()
 
@@ -704,7 +746,7 @@ class Stream:
         """Reconnect now, e.g. so the remote side reloads everything."""
         if self.proc and self.proc.poll() is None:
             self.restarting = True
-            self.proc.terminate()
+            kill_group(self.proc)
 
     def _run(self):
         backoff = 1
@@ -716,7 +758,10 @@ class Stream:
                     # stdin stays open: when this process dies the remote side sees EOF and exits,
                     # so a closed pane never leaves an ssh stream behind.
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=ssh_env(), text=True, bufsize=1)
+                    env=ssh_env(), text=True, bufsize=1, start_new_session=True)
+                # When ssh exits, end its group so a lingering proxy can't keep
+                # stdout open (the loop below would wait on it forever).
+                threading.Thread(target=lambda p=self.proc: (p.wait(), kill_group(p)), daemon=True).start()
                 for line in self.proc.stdout:
                     try:
                         msg = json.loads(line)
@@ -726,6 +771,13 @@ class Stream:
                     self.error = ""
                     backoff = 1
                     self.q.put(msg)
+                # stdout ended: ssh is done (or its link is). Its proxy may live on
+                # holding stderr, so end the whole group before reading it.
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                kill_group(self.proc)
                 self.proc.wait()
                 err = (self.proc.stderr.read() or "").strip().splitlines()
                 self.error = err[-1][:200] if err else f"ssh exited {self.proc.returncode}"
@@ -1605,8 +1657,7 @@ def follow_pane_size(host, mark, proc):
     window changes, and tmux then draws at a stale size."""
     def push(rows, cols):
         try:
-            return subprocess.run(ssh_cmd(host) + [slot_size_script(mark, rows, cols)], capture_output=True,
-                                  timeout=15, env=ssh_env()).returncode == 0
+            return run_ssh(ssh_cmd(host) + [slot_size_script(mark, rows, cols)], timeout=15).returncode == 0
         except (OSError, subprocess.TimeoutExpired, ValueError):
             return False
     sync = SlotSizeSync(push)
@@ -2261,8 +2312,7 @@ def regroup(host, name, dest):
     conf = os.path.join(os.path.dirname(TREE_SCRIPT), "tmux-groups.conf")
     req = base64.b64encode(json.dumps({"name": name, "to": dest, "conf": conf}).encode()).decode()
     try:
-        subprocess.run(ssh_cmd(host) + ["python3", "-", req], input=REGROUP, text=True,
-                       capture_output=True, timeout=30, env=ssh_env())
+        run_ssh(ssh_cmd(host) + ["python3", "-", req], timeout=30, input=REGROUP, text=True)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -2408,8 +2458,7 @@ def cmd_feeder(a):
         the Hot tab redraws when that file changes."""
         regroup_state.update(running=True, text="Sending to tls…", sent=time.time())
         try:
-            r = subprocess.run(ssh_cmd(host) + [remote_python("hotask", TREE_SCRIPT, TLS_SESSION)],
-                               capture_output=True, text=True, timeout=60, env=ssh_env())
+            r = run_ssh(ssh_cmd(host) + [remote_python("hotask", TREE_SCRIPT, TLS_SESSION)], timeout=60, text=True)
             res = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:
             res = {"ok": False, "error": str(e)[:120]}
@@ -2428,9 +2477,9 @@ def cmd_feeder(a):
         find_state.update(id=rid, query=q, kind=kind, running=True, matches=[], sent=time.time(),
                           text=f"Asking Claude about \u201c{q}\u201d\u2026")
         try:
-            r = subprocess.run(ssh_cmd(host) + [remote_python("askfind", TREE_SCRIPT, FIND_SESSION,
+            r = run_ssh(ssh_cmd(host) + [remote_python("askfind", TREE_SCRIPT, FIND_SESSION,
                                                               base64.b64encode(q.encode()).decode(), rid, kind)],
-                               capture_output=True, text=True, timeout=90, env=ssh_env())
+                               timeout=90, text=True)
             res = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:
             res = {"ok": False, "error": str(e)[:120]}
@@ -2477,8 +2526,7 @@ def cmd_feeder(a):
             t = time.time()
             try:
                 ensure_master(host)  # a dropped master comes back within 30s
-                ok = subprocess.run(ssh_cmd(host) + ["true"], capture_output=True, timeout=10,
-                                    env=ssh_env()).returncode == 0
+                ok = run_ssh(ssh_cmd(host) + ["true"], timeout=10).returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 ok = False
             link["ms"] = round((time.time() - t) * 1000) if ok else None
