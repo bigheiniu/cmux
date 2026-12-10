@@ -51,6 +51,9 @@ final class AutomationEngine {
     private var firingRecords: [AutomationFiringRecord] = []
     private var concurrentFirings = 0
     private var subscription: CmuxEventSubscription?
+    /// Taken in start() so events published while the first config load is
+    /// still running (window.created at launch) reach the first rule set.
+    private var launchSnapshot: CmuxEventSubscriptionSnapshot?
     private var eventTask: Task<Void, Never>?
     private var firingTasks: [UUID: Task<Void, Never>] = [:]
     private var shouldRun = false
@@ -110,6 +113,9 @@ final class AutomationEngine {
         if let subscription {
             eventBus.unsubscribe(subscription)
         }
+        if let launchSnapshot {
+            eventBus.unsubscribe(launchSnapshot.subscription)
+        }
         eventTask?.cancel()
         restartTask?.cancel()
         reloadTask?.cancel()
@@ -121,6 +127,9 @@ final class AutomationEngine {
     func start() {
         shouldRun = true
         guard eventTask == nil else { return }
+        if subscription == nil, launchSnapshot == nil {
+            launchSnapshot = eventBus.subscribe(afterSequence: nil, names: [], categories: [])
+        }
         scheduleReload()
     }
 
@@ -129,12 +138,20 @@ final class AutomationEngine {
         restartTask?.cancel()
         restartTask = nil
         let effectiveAfterSequence = afterSequence ?? eventBus.latestSequence
-        let filters = subscriptionFilters()
-        let snapshot = eventBus.subscribe(
-            afterSequence: effectiveAfterSequence,
-            names: filters.names,
-            categories: filters.categories
-        )
+        let snapshot: CmuxEventSubscriptionSnapshot
+        if let launchSnapshot {
+            // First install after start(): keep the events that queued while
+            // the rules were loading instead of starting at the current tail.
+            self.launchSnapshot = nil
+            snapshot = launchSnapshot
+        } else {
+            let filters = subscriptionFilters()
+            snapshot = eventBus.subscribe(
+                afterSequence: effectiveAfterSequence,
+                names: filters.names,
+                categories: filters.categories
+            )
+        }
         subscription = snapshot.subscription
         let subscription = snapshot.subscription
         lastSequence = max(lastSequence ?? effectiveAfterSequence, effectiveAfterSequence)
@@ -209,6 +226,10 @@ final class AutomationEngine {
             eventBus.unsubscribe(subscription)
         }
         subscription = nil
+        if let launchSnapshot {
+            eventBus.unsubscribe(launchSnapshot.subscription)
+        }
+        launchSnapshot = nil
         eventTask?.cancel()
         eventTask = nil
         firingTasks.values.forEach { $0.cancel() }
