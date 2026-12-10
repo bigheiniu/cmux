@@ -575,6 +575,42 @@ class DefaultTerminal(Base):
         self.assertFalse(self.ck.set_default_terminal("WS", "dev02"))
 
 
+class SlotSize(Base):
+    """ssh does not reliably carry pane resizes to the remote tty (a
+    long-lived ControlMaster stops relaying them), so each slot pushes its
+    own size to the pty its tmux client runs on."""
+
+    def test_attach_command_marks_the_client(self):
+        cmd = self.ck.slot_remote_command("env-reinvent", False, "s123")
+        self.assertIn("BMUX_SLOT=s123", cmd)
+        self.assertIn("tmux -u attach-session -t '=env-reinvent'", cmd)
+        self.assertIn("exec ", cmd)  # tmux is the process that carries the marker
+        self.assertIn("a b'c", shlex.split(self.ck.slot_remote_command("a b'c", True, "s1")))  # quoted for the remote shell
+
+    def test_size_script_sets_only_the_marked_clients_tty(self):
+        sh = self.ck.slot_size_script("s123", 40, 120)
+        self.assertIn("BMUX_SLOT=s123", sh)
+        self.assertIn("stty -F", sh)
+        self.assertIn("rows 40 cols 120", sh)
+        with self.assertRaises(ValueError):
+            self.ck.slot_size_script("s1; rm -rf ~", 40, 120)
+
+    def test_sync_pushes_on_change_and_retries_a_failed_push(self):
+        pushed = []
+        results = [False, True, True]
+        sync = self.ck.SlotSizeSync(lambda rows, cols: pushed.append((rows, cols)) or results.pop(0))
+        sync.tick((40, 120), now=0)
+        self.assertEqual(pushed, [(40, 120)])       # failed: try again later
+        sync.tick((40, 120), now=0.5)
+        self.assertEqual(len(pushed), 1)             # not before the retry delay
+        sync.tick((40, 120), now=3)
+        self.assertEqual(len(pushed), 2)             # retried, succeeded
+        sync.tick((40, 120), now=10)
+        self.assertEqual(len(pushed), 2)             # unchanged: nothing to do
+        sync.tick((41, 120), now=11)
+        self.assertEqual(pushed[-1], (41, 120))
+
+
 class AskFind(Base):
     def test_clean_query_strips_control_chars_and_caps(self):
         self.assertEqual(self.ck.clean_query("  swe\n\x1b[2J  data\t"), "swe [2J data")
