@@ -929,3 +929,79 @@ class Docs(Base):
         self.assertEqual(m, "surface.create")
         self.assertEqual((p["pane_id"], p["type"], p["url"], p["workspace_id"]), ("P2", "browser", "https://ephy.amazon.dev/a/x", "WS"))
         self.assertFalse(self.ck.open_doc("h", "t", "https://evil.example.com/x"))
+
+
+class FeedEvents(Base):
+    """Sidebar clicks reach the feeder as events; after a sleep/wake the event
+    stream can replay hours-old ones, which must never be applied again."""
+
+    NOW = 1765352420.0  # 2026-12-10T07:40:20Z
+
+    @staticmethod
+    def iso(epoch):
+        import datetime
+        t = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+        return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+    def ev(self, seq, age, value=None, name="sidebar.feed.action", boot="01FD380A"):
+        payload = {"key": "cockpit", "value": value} if value is not None else {}
+        return {"type": "event", "name": name, "seq": seq, "boot_id": boot, "id": f"{boot}-{seq}",
+                "occurred_at": self.iso(self.NOW - age), "payload": payload}
+
+    def gate(self):
+        return self.ck.FeedGate(clock=lambda: self.NOW)
+
+    def test_replay_after_wake_is_dropped_and_a_fresh_click_passes(self):
+        g = self.gate()
+        stale = [self.ev(24391 + i, 6 * 3600 + i, v) for i, v in enumerate(
+            ["put:env-reinvent", "put:envlake", "splitwith:right:env-reinvent", "slot:p73",
+             "mode:docs", "doctab:new", "setopen:[]", "treeview:hot", "put:amazon-test"])]
+        stale += [self.ev(21837, 3 * 86400, "put:89", boot="C55936BA")]
+        stale += [self.ev(900 + i, 7200, name=n) for i, n in enumerate(("pane.closed", "surface.closed", "pane.focused"))]
+        self.assertEqual([self.ck.feed_action(e) for e in stale if g.admit(e)], [])
+        fresh = self.ev(865, 0.4, "put:env-reinvent")
+        self.assertTrue(g.admit(fresh))
+        self.assertEqual(self.ck.feed_action(fresh), "put:env-reinvent")
+
+    def test_same_event_is_applied_once(self):
+        g = self.gate()
+        e = self.ev(10, 1, "put:a")
+        self.assertTrue(g.admit(e))
+        self.assertFalse(g.admit(dict(e)))
+        # A reused seq after a sequence reset is a different event: its time differs.
+        self.assertTrue(g.admit(self.ev(10, 0.5, "put:b")))
+
+    def test_seen_set_stays_bounded(self):
+        g = self.gate()
+        for i in range(3 * self.ck.FEED_EVENT_SEEN_CAP):
+            g.admit(self.ev(i, 1, "put:x"))
+        self.assertLessEqual(len(g.seen), self.ck.FEED_EVENT_SEEN_CAP)
+
+    def test_event_without_time_is_admitted(self):
+        e = self.ev(1, 0, "put:a")
+        del e["occurred_at"]
+        self.assertTrue(self.gate().admit(e))
+
+    def test_feed_action_maps_events(self):
+        self.assertEqual(self.ck.feed_action(self.ev(1, 0, name="surface.closed")), "reconcile")
+        drop = self.ev(2, 0, name="sidebar.pane_drop")
+        drop["payload"] = {"sidebar": "cockpit", "payload": json.dumps({"session": "s", "leaf": "p1"}),
+                           "surface_id": "S", "zone": "left"}
+        self.assertEqual(json.loads(self.ck.feed_action(drop)[5:]),
+                         {"session": "s", "leaf": "p1", "surface_id": "S", "zone": "left"})
+        self.assertIsNone(self.ck.feed_action(self.ev(3, 0, {"x": 1})))
+        other = self.ev(4, 0, "put:a")
+        other["payload"]["key"] = "someone-else"
+        self.assertIsNone(self.ck.feed_action(other))
+
+    def test_feeder_stream_never_resumes_from_a_cursor(self):
+        argv = self.ck.feeder_events_argv("/x/cmux")
+        self.assertEqual(argv[:2], ["/x/cmux", "events"])
+        self.assertNotIn("--reconnect", argv)
+        self.assertFalse(any(a.startswith("--after") or a == "--cursor-file" for a in argv))
+        for n in ("sidebar.feed.action", "sidebar.pane_drop", "pane.closed", "surface.closed", "pane.focused"):
+            self.assertIn(n, argv)
+
+    def test_reconcile_bursts_collapse(self):
+        self.assertEqual(self.ck.coalesce_actions(["reconcile", "reconcile", "put:a", "reconcile", "reconcile"]),
+                         ["reconcile", "put:a", "reconcile"])
