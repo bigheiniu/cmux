@@ -24,6 +24,7 @@ Internal pane commands: tree, slot N, bar.
 """
 import argparse
 import base64
+import collections
 import curses
 import datetime
 import fcntl
@@ -1061,6 +1062,89 @@ SIDEBAR_SOURCES = Path(SELF).parent / "sidebars"
 FEED_KEY = "cockpit"
 FEED_DEBUG = os.environ.get("COCKPIT_FEED_DEBUG") == "1"
 PREVIEW_REFRESH = 60  # seconds between preview (tooltip) updates in the feed
+FEEDER_EVENT_NAMES = ("sidebar.feed.action", "sidebar.pane_drop", "pane.closed", "surface.closed", "pane.focused")
+FEED_EVENT_MAX_AGE = 30.0  # seconds; an older event is a replay, not a click
+FEED_EVENT_SEEN_CAP = 512
+
+
+def feeder_events_argv(cmux):
+    """Live-only stream of the events the feeder acts on. No --reconnect and no
+    cursor: a resumed stream replays every retained event above the cursor, and
+    after a sleep/wake that brought back hours of old clicks. listen() respawns
+    a dropped stream instead, which subscribes at the live tail."""
+    argv = [cmux, "events"]
+    for name in FEEDER_EVENT_NAMES:
+        argv += ["--name", name]
+    return argv + ["--no-ack", "--no-heartbeat"]
+
+
+def event_epoch(ev):
+    """occurred_at ("2026-12-10T07:40:17.659Z") as epoch seconds, or None."""
+    at = ev.get("occurred_at")
+    if not isinstance(at, str):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+class FeedGate:
+    """Admits each live event once. Drops events older than FEED_EVENT_MAX_AGE
+    (replays keep their original time) and repeats of an event already admitted.
+    Checked as lines arrive, so a slow action in the queue never ages out a click."""
+
+    def __init__(self, clock=time.time, max_age=FEED_EVENT_MAX_AGE, cap=FEED_EVENT_SEEN_CAP):
+        self.clock, self.max_age, self.cap = clock, max_age, cap
+        self.seen = collections.OrderedDict()
+        self.dropped = 0
+
+    def admit(self, ev):
+        at = event_epoch(ev)
+        if at is not None and self.clock() - at > self.max_age:
+            self.dropped += 1
+            return False
+        key = (ev.get("id"), ev.get("occurred_at"))  # ids repeat after a sequence reset; times don't
+        if key[0] is not None:
+            if key in self.seen:
+                self.dropped += 1
+                return False
+            self.seen[key] = True
+            while len(self.seen) > self.cap:
+                self.seen.popitem(last=False)
+        return True
+
+
+def feed_action(ev):
+    """The feeder queue item for one event, or None if it isn't ours."""
+    payload = ev.get("payload") or {}
+    name = ev.get("name")
+    if name in ("pane.closed", "surface.closed", "pane.focused"):
+        return "reconcile"  # layout changed in cmux: adopt it now
+    if name == "sidebar.pane_drop":
+        if payload.get("sidebar") != FEED_KEY:
+            return None
+        try:
+            drag = json.loads(payload.get("payload") or "{}")
+        except ValueError:
+            return None
+        if not isinstance(drag, dict):
+            return None
+        drag.update(surface_id=payload.get("surface_id"), zone=payload.get("zone"))
+        return "drop:" + json.dumps(drag)
+    if name == "sidebar.feed.action" and payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
+        return payload["value"]
+    return None
+
+
+def coalesce_actions(items):
+    """Collapse runs of "reconcile": one pass adopts the whole layout change."""
+    out = []
+    for item in items:
+        if item == "reconcile" and out and out[-1] == "reconcile":
+            continue
+        out.append(item)
+    return out
 
 
 def trim_previews(previews, lines=4, width=100):
@@ -2488,31 +2572,21 @@ def cmd_feeder(a):
     actions = queue.Queue()
 
     def listen():
+        gate = FeedGate()
         while True:
             try:
-                p = subprocess.Popen([cmux_bin(), "events", "--name", "sidebar.feed.action",
-                                      "--name", "sidebar.pane_drop", "--name", "pane.closed",
-                                      "--name", "surface.closed", "--name", "pane.focused", "--reconnect",
-                                      "--no-ack", "--no-heartbeat"], stdin=subprocess.PIPE,
+                p = subprocess.Popen(feeder_events_argv(cmux_bin()), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 for line in p.stdout:
                     try:
                         ev = json.loads(line)
                     except ValueError:
                         continue
-                    payload = ev.get("payload") or {}
-                    if ev.get("name") in ("pane.closed", "surface.closed", "pane.focused"):
-                        actions.put("reconcile")  # layout changed in cmux: adopt it now
-                    elif ev.get("name") == "sidebar.pane_drop" and payload.get("sidebar") == FEED_KEY:
-                        try:
-                            drag = json.loads(payload.get("payload") or "{}")
-                        except ValueError:
-                            drag = {}
-                        if isinstance(drag, dict):
-                            drag.update(surface_id=payload.get("surface_id"), zone=payload.get("zone"))
-                            actions.put("drop:" + json.dumps(drag))
-                    elif payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
-                        actions.put(payload["value"])
+                    if not isinstance(ev, dict) or not gate.admit(ev):
+                        continue
+                    item = feed_action(ev)
+                    if item:
+                        actions.put(item)
                 p.wait()
             except OSError:
                 pass
@@ -2723,11 +2797,14 @@ def cmd_feeder(a):
                 stats_data = stats.q.get_nowait()
             except queue.Empty:
                 break
+        pending = []
         while True:
             try:
-                handle(actions.get_nowait())
+                pending.append(actions.get_nowait())
             except queue.Empty:
                 break
+        for item in coalesce_actions(pending):
+            handle(item)
         # Watchdog: after cmux relaunches, its session restore brings the cockpit
         # workspace back as plain local shells and no window.created fires, so
         # rebuild it here once its panes have been dead for a few seconds.
