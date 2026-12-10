@@ -611,6 +611,40 @@ class SlotSize(Base):
         self.assertEqual(pushed[-1], (41, 120))
 
 
+class SshHangs(Base):
+    """An ssh that can't use the master connects through a ProxyCommand
+    (wssh). When ssh dies the proxy lives on holding ssh's pipes, so anything
+    waiting for those pipes to close waits forever: a feeder thread hung
+    while holding the master lock, streams stopped reconnecting, and the
+    proxies piled up by the hundred."""
+
+    def test_run_ssh_times_out_even_when_a_child_keeps_the_pipes(self):
+        import subprocess
+        t = time.time()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.ck.run_ssh(["sh", "-c", "sleep 31.7 & sleep 31.7"], timeout=1)
+        self.assertLess(time.time() - t, 5)
+        time.sleep(0.3)
+        left = subprocess.run(["pgrep", "-f", "sleep 31.7"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [])  # the whole group is gone, proxy included
+
+    def test_run_ssh_returns_output_and_takes_input(self):
+        r = self.ck.run_ssh(["sh", "-c", "cat; echo done; exit 3"], timeout=5, input=b"hi ")
+        self.assertEqual((r.returncode, r.stdout), (3, b"hi done\n"))
+
+    def test_stream_reconnects_when_a_leftover_child_keeps_its_pipes(self):
+        self.ck.ssh_cmd = lambda host, tty_=False: ["sh", "-c", 'echo \'{"n": 1}\'; (sleep 31.9) & exit 0']
+        self.ck.remote_python = lambda mode, *a: "x"
+        st = self.ck.Stream("h", "tree")
+        self.assertEqual(st.q.get(timeout=5), {"n": 1})
+        deadline = time.time() + 6
+        while st.reconnects == 0 and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertGreater(st.reconnects, 0)
+        import subprocess
+        subprocess.run(["pkill", "-f", "sleep 31.9"])
+
+
 class AskFind(Base):
     def test_clean_query_strips_control_chars_and_caps(self):
         self.assertEqual(self.ck.clean_query("  swe\n\x1b[2J  data\t"), "swe [2J data")
