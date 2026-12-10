@@ -97,4 +97,58 @@ final class CmuxEventSequenceStoreTests: XCTestCase {
         XCTAssertEqual(values.count, 128)
         XCTAssertEqual(Set(values).count, values.count)
     }
+
+    /// Another process (a unit-test host's resetForTesting) deleted the shared
+    /// sidecar while this process was running; its next lease restarted at 1, so
+    /// a reconnecting subscriber replayed hours of retained events above its cursor.
+    func testLeaseNeverGoesBackwardWhenTheSidecarIsDeleted() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-event-sequence-deleted-\(UUID().uuidString)", isDirectory: true)
+        let logURL = directory.appendingPathComponent("events.jsonl")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = CmuxEventSequenceStore(eventLogURL: logURL, blockSize: 2)
+        var last: Int64 = 0
+        for _ in 0..<5 {
+            last = try XCTUnwrap(store.allocate())
+        }
+        try FileManager.default.removeItem(at: logURL.appendingPathExtension("seq"))
+        for _ in 0..<4 {
+            let next = try XCTUnwrap(store.allocate())
+            XCTAssertGreaterThan(next, last)
+            last = next
+        }
+    }
+
+    func testBusNeverIssuesASequenceBelowOneItHasRetained() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-event-sequence-bus-floor-\(UUID().uuidString)", isDirectory: true)
+        let logURL = directory.appendingPathComponent("events.jsonl")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let bus = CmuxEventBus(retainedEventLimit: 64, eventLogURL: logURL)
+        await bus.waitUntilRestored()
+        for _ in 0..<3 {
+            bus.publish(name: "before", category: "test", source: "test")
+        }
+        bus.flushEventLogForTesting()
+        let before = bus.latestSequence
+        try FileManager.default.removeItem(at: logURL.appendingPathExtension("seq"))
+        for _ in 0..<300 {  // more than one default lease
+            bus.publish(name: "after", category: "test", source: "test")
+        }
+        bus.flushEventLogForTesting()
+        let afterSequences = bus.retainedSnapshot()
+            .filter { ($0["name"] as? String) == "after" }
+            .compactMap { CmuxEventBus.int64($0["seq"]) }
+        XCTAssertEqual(afterSequences.count, 64)
+        XCTAssertTrue(afterSequences.allSatisfy { $0 > before })
+    }
+
+    func testTestProcessesNeverUseTheUsersEventLog() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cmuxterm", isDirectory: true).standardizedFileURL.path
+        let url = CmuxEventBus.defaultEventLogURL().standardizedFileURL.path
+        XCTAssertFalse(url.hasPrefix(home + "/"), url)
+    }
 }
