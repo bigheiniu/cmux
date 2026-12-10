@@ -620,4 +620,63 @@ struct AutomationRuleTests {
         #expect(notificationCount == 1)
         #expect(cycleSkipped)
     }
+
+    @Test("engine fires for an event published while its rules are still loading")
+    @MainActor
+    func engineFiresForEventPublishedBeforeRulesLoad() async throws {
+        // At launch the first window is registered before the engine's async
+        // config load finishes, so window.created lands before the rules do.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-automation-engine-launch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let workspaceID = UUID()
+        let store = AutomationConfigStore(
+            fileURL: directory.appendingPathComponent("automations.json")
+        )
+        try store.save(AutomationConfiguration(rules: [
+            AutomationRule(
+                id: "on-launch",
+                when: AutomationWhen(event: "window.created"),
+                actions: [AutomationAction(action: "notify")]
+            )
+        ]))
+
+        let bus = CmuxEventBus(retainedEventLimit: 32)
+        bus.publish(
+            name: "window.created",
+            category: "window",
+            source: "automation-test",
+            workspaceId: UUID().uuidString
+        )
+        var notifiedWorkspaces: [UUID] = []
+        let engine = AutomationEngine(
+            configStore: store,
+            eventBus: bus,
+            notificationHandler: { workspace, _, _, _, _ in
+                notifiedWorkspaces.append(workspace)
+            }
+        )
+        defer { engine.stop() }
+        engine.start()
+        bus.publish(
+            name: "window.created",
+            category: "window",
+            source: "automation-test",
+            workspaceId: workspaceID.uuidString
+        )
+
+        var completed = false
+        for _ in 0..<250 {
+            completed = engine.logsPayload(limit: 32).contains {
+                ($0["rule_id"] as? String) == "on-launch" &&
+                    ($0["status"] as? String) == "completed"
+            }
+            if completed { break }
+            try await ContinuousClock().sleep(for: .milliseconds(20))
+        }
+        #expect(completed)
+        // Only the event published after start() fires, not the older one.
+        #expect(notifiedWorkspaces == [workspaceID])
+    }
 }
