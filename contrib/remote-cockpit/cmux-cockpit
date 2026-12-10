@@ -32,6 +32,7 @@ import json
 import locale
 import os
 import queue
+import re
 import select
 import shlex
 import plistlib
@@ -1553,6 +1554,71 @@ def banner(lines):
     sys.stdout.flush()
 
 
+SLOT_MARK = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def slot_remote_command(name, force_create, mark):
+    """What a slot runs on the host: tmux, attached (or created) and marked
+    with BMUX_SLOT=<mark> so follow_pane_size can find its client."""
+    # Always single-quote: zsh would expand a bare `=name` as a command path.
+    quoted = "'" + ("" if force_create else "=") + name.replace("'", "'\\''") + "'"
+    # -u: ssh does not forward the local UTF-8 locale, and without it tmux
+    # draws every non-ASCII cell (Claude Code's ⏺ ⎿ ─, CJK) as '_'.
+    tmux = (f"tmux -u new-session -A -s {quoted}" if force_create
+            else f"tmux -u attach-session -t {quoted}")
+    return f"export BMUX_SLOT={mark}; exec {tmux}"
+
+
+def slot_size_script(mark, rows, cols):
+    """Shell for the host: set the pty of the tmux client marked `mark` to
+    rows x cols (the kernel then tells tmux). Fails when no such client."""
+    if not SLOT_MARK.match(mark):
+        raise ValueError("bad slot mark")
+    rows, cols = int(rows), int(cols)
+    # tmux renames itself ("tmux: client"), so match the command line's start.
+    return ("ok=; for p in $(pgrep -u \"$(id -u)\" -f '^tmux'); do "
+            f"tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -qx 'BMUX_SLOT={mark}' || continue; "
+            "t=$(readlink /proc/$p/fd/0); case \"$t\" in /dev/pts/*) ;; *) continue;; esac; "
+            f"stty -F \"$t\" rows {rows} cols {cols} && ok=1; done; [ -n \"$ok\" ]")
+
+
+class SlotSizeSync:
+    """Push the pane size whenever it differs from the last one the host
+    took; a failed push (tmux not attached yet) is retried after RETRY s."""
+    RETRY = 2.0
+
+    def __init__(self, push):
+        self.push, self.done, self.tried, self.at = push, None, None, -1e9
+
+    def tick(self, size, now=None):
+        now = time.time() if now is None else now
+        if size == self.done or (size == self.tried and now - self.at < self.RETRY):
+            return
+        self.tried, self.at = size, now
+        if self.push(*size):
+            self.done = size
+
+
+def follow_pane_size(host, mark, proc):
+    """While the slot's ssh runs: keep the host's tty at this pane's size.
+    ssh alone is not enough: a long-lived ControlMaster stops relaying
+    window changes, and tmux then draws at a stale size."""
+    def push(rows, cols):
+        try:
+            return subprocess.run(ssh_cmd(host) + [slot_size_script(mark, rows, cols)], capture_output=True,
+                                  timeout=15, env=ssh_env()).returncode == 0
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return False
+    sync = SlotSizeSync(push)
+    while proc.poll() is None:
+        try:
+            ts = os.get_terminal_size(sys.stdout.fileno())
+            sync.tick((ts.lines, ts.columns))
+        except OSError:
+            pass
+        time.sleep(0.5)
+
+
 def cmd_slot(a):
     host, tab, leaf = a.host, a.tab, a.index
     if leaf.isdigit():  # a pane from before free layout: slot N = the Nth pane
@@ -1570,6 +1636,7 @@ def cmd_slot(a):
         (rt / f"{leaf}.surface").write_text(surface)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)  # kicks target the ssh child, never us
     backoff, force_create, titled = 2, False, None
+    mark = f"s{os.getpid()}"  # finds this pane's tmux client on the host (follow_pane_size)
     while True:
         name = leaf_session(host, tab, leaf)
         if name is None:
@@ -1584,12 +1651,7 @@ def cmd_slot(a):
                     "or drag one onto this pane (edges split it)."])
             wait_for(host, tab, leaf, 0, name)
             continue
-        # Always single-quote: zsh would expand a bare `=name` as a command path.
-        quoted = "'" + ("" if force_create else "=") + name.replace("'", "'\\''") + "'"
-        # -u: ssh does not forward the local UTF-8 locale, and without it tmux
-        # draws every non-ASCII cell (Claude Code's ⏺ ⎿ ─, CJK) as '_'.
-        remote = (f"tmux -u new-session -A -s {quoted}" if force_create
-                  else f"tmux -u attach-session -t {quoted}")
+        remote = slot_remote_command(name, force_create, mark)
         force_create = False
         # A loading card, not a command line: tmux paints over it once attached.
         rows, cols = shutil.get_terminal_size((80, 24)).lines, shutil.get_terminal_size((80, 24)).columns
@@ -1602,6 +1664,7 @@ def cmd_slot(a):
         started = time.time()
         proc = subprocess.Popen(ssh_cmd(host, tty_=True) + [remote], env=ssh_env())
         pidfile.write_text(str(proc.pid))
+        threading.Thread(target=follow_pane_size, args=(host, mark, proc), daemon=True).start()
         rc = proc.wait()
         try:
             pidfile.unlink()
