@@ -1108,12 +1108,15 @@ class FeedGate:
         return True
 
 
-def feed_action(ev):
+def feed_action(ev, workspace=None):
     """The feeder queue item for one event, or None if it isn't ours."""
     payload = ev.get("payload") or {}
     name = ev.get("name")
     if name == "pane.focused":
-        return "focus"  # adopt the new active slot; its session counts as looked at
+        ws = ev.get("workspace_id") or payload.get("workspace_id")
+        if workspace and ws == workspace:
+            return "focus"  # a click in our workspace: its active slot is looked at
+        return "reconcile"
     if name in ("pane.closed", "surface.closed"):
         return "reconcile"  # layout changed in cmux: adopt it now
     if name == "sidebar.pane_drop":
@@ -1144,6 +1147,55 @@ def coalesce_actions(items):
 
 SEEN_DONE_CAP = 256
 LOOK_VERBS = ("focus", "put", "putin", "slot", "drop", "splitwith")  # you are looking at the active slot
+
+
+def seen_path(host):
+    return CONFIG_ROOT / host / "seen-done.json"
+
+
+def load_seen(host):
+    """Seen marks are per host, shared by its cockpit tabs (one of them notifies)."""
+    try:
+        d = json.loads(seen_path(host).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, (int, float))} if isinstance(d, dict) else {}
+
+
+def record_look(host, name, when):
+    st = {"seenDone": load_seen(host)}
+    mark_seen(st, name, when)
+    path = seen_path(host)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st["seenDone"]))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def look_target(action, st):
+    """The session an action shows you: the one placed or clicked, else the active slot's."""
+    verb, _, arg = action.partition(":")
+    sessions = st.get("sessions") or {}
+    if verb == "put":
+        return arg or None
+    if verb == "putin":
+        return arg.partition(":")[2] or None
+    if verb == "splitwith":
+        return arg.partition(":")[2] or None
+    if verb == "drop":
+        try:
+            name = json.loads(arg).get("session")
+        except (ValueError, AttributeError):
+            return None
+        return name if isinstance(name, str) and name else None
+    if verb == "slot":
+        return sessions.get(arg)
+    if verb == "focus":
+        return sessions.get(st.get("active"))
+    return None
 
 
 def mark_seen(st, name, when):
@@ -2608,7 +2660,11 @@ def cmd_feeder(a):
                         continue
                     if not isinstance(ev, dict) or not gate.admit(ev):
                         continue
-                    item = feed_action(ev)
+                    try:
+                        ws = (rt / "workspace").read_text().strip()
+                    except OSError:
+                        ws = ""
+                    item = feed_action(ev, workspace=ws)
                     if item:
                         actions.put(item)
                 p.wait()
@@ -2677,17 +2733,15 @@ def cmd_feeder(a):
 
     host_clock = {"offset": 0.0}  # host time - local time, from the tree stream
 
-    def note_look():
-        s2 = load_state(host, tab)
-        name = (s2.get("sessions") or {}).get(s2.get("active"))
-        if name:
-            mark_seen(s2, name, time.time() + host_clock["offset"])
-            save_state(host, tab, s2)
+    recent_looks = set()  # looked at since the last notifier pass
 
     def handle(action):
         handle_verb(action)
         if action.partition(":")[0] in LOOK_VERBS:
-            note_look()
+            name = look_target(action, load_state(host, tab))
+            if name:
+                record_look(host, name, time.time() + host_clock["offset"])
+                recent_looks.add(name)
 
     def handle_verb(action):
         verb, _, arg = action.partition(":")
@@ -2826,6 +2880,8 @@ def cmd_feeder(a):
                     tree_data["rawAgents"] = tree_data.get("agents") or {}
                     if isinstance(tree_data.get("now"), (int, float)):
                         host_clock["offset"] = tree_data["now"] - time.time()
+                    tree_data["agents"] = effective_agents(tree_data["rawAgents"], tree_data.get("doneAt"),
+                                                           {"seenDone": load_seen(host)})
                 if isinstance(tree_data, dict) and "docs" in tree_data:
                     docs = tree_data["docs"]
                     try:
@@ -2870,7 +2926,7 @@ def cmd_feeder(a):
         st = load_state(host, tab)
         if isinstance(tree_data, dict):
             tree_data["agents"] = effective_agents(tree_data.get("rawAgents", tree_data.get("agents")),
-                                                   tree_data.get("doneAt"), st)
+                                                   tree_data.get("doneAt"), {"seenDone": load_seen(host)})
         dis = st.get("dismissed") or {}
         if dis and tree_data:  # forget an "ignore" once that session's state moves on
             ag = tree_data.get("agents") or {}
@@ -2882,7 +2938,8 @@ def cmd_feeder(a):
             surface_of = {st["sessions"][l]: leaf_surface(rt, l) for l in leaves(st["tree"]) if st["sessions"].get(l)}
             ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
             notifier.update(tree_data.get("agents") or {}, st.get("dismissed") or {},
-                            tree_data.get("previews") or {}, looked_names(tree_data), ws, surface_of)
+                            tree_data.get("previews") or {}, looked_names(tree_data) | recent_looks, ws, surface_of)
+            recent_looks.clear()
         if time.time() - font["at"] > 2:  # follow Settings > Sidebar Font Size
             font["at"] = time.time()
             ws_now = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
@@ -3062,9 +3119,30 @@ class ClaudeSessions:
     (busy / idle / waiting, plus waitingFor) and the tmux pane it runs in.
     Undocumented, so: only live pids count, a file is re-read only when its
     mtime moves, and a half-written file keeps its last good value."""
+    RANK = {"waiting": 3, "working": 2, "idle": 1}
+
     def __init__(self, root=None):
         self.root = root or os.path.join(HOME, ".claude", "sessions")
-        self.cache = {}  # path -> (mtime, parsed or None)
+        self.cache = {}  # path -> (mtime, parsed or None, parsed cleanly)
+
+    @staticmethod
+    def proc_start(pid):
+        """Kernel start time of pid (field 22 of /proc/<pid>/stat), or None."""
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rpartition(")")[2].split()[19]
+        except (OSError, IndexError):
+            return None
+
+    @staticmethod
+    def parse(text):
+        """The leading JSON object: a file rewritten in place can keep stale
+        trailing bytes from a longer earlier version."""
+        try:
+            d, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        except ValueError:
+            return None
+        return d if isinstance(d, dict) else None
 
     def poll(self):
         """{pane_id: (state, waitingFor or "")} for live Claude processes."""
@@ -3082,15 +3160,15 @@ class ClaudeSessions:
                 continue
             old = self.cache.get(path)
             d = old[1] if old else None
-            if not old or old[0] != m:
+            if not old or old[0] != m or not old[2]:  # an unparsable read is retried
                 try:
                     with open(path, encoding="utf-8") as f:
-                        fresh = json.load(f)
-                    if isinstance(fresh, dict):
-                        d = fresh
-                except (OSError, ValueError):
-                    pass  # mid-write: keep the last good value
-                self.cache[path] = (m, d)
+                        fresh = self.parse(f.read())
+                except OSError:
+                    fresh = None
+                if fresh is not None:
+                    d = fresh  # mid-write otherwise: keep the last good value
+                self.cache[path] = (m, d, fresh is not None)
             if not d:
                 continue
             state = CLAUDE_STATUS.get(d.get("status"))
@@ -3103,8 +3181,16 @@ class ClaudeSessions:
                 continue  # crashed: its file froze in whatever state it had
             except OSError:
                 pass  # alive, someone else's
+            started = d.get("procStart")
+            if started is not None:
+                now_start = self.proc_start(pid)
+                if now_start is not None and str(started) != now_start:
+                    continue  # the pid was reused by another process
             why = d.get("waitingFor") if state == "waiting" else ""
-            out["%" + tmux.rpartition("%")[2]] = (state, why if isinstance(why, str) else "")
+            pane = "%" + tmux.rpartition("%")[2]
+            if pane in out and self.RANK[out[pane][0]] >= self.RANK[state]:
+                continue  # two Claude processes on one pane: the more urgent state
+            out[pane] = (state, why if isinstance(why, str) else "")
         for path in set(self.cache) - seen:
             del self.cache[path]
         return out
@@ -3408,7 +3494,7 @@ def tree_loop(script, find_sess=None):
                 find = find_answer(find_sess)
             except Exception:
                 find = None
-        msg = {"tree": tree, "n": len(rows), "now": int(time.time()), "agents": ag, "previews": pv,
+        msg = {"tree": tree, "n": len(rows), "now": round(time.time(), 3), "agents": ag, "previews": pv,
                "doneAt": {k: round(v, 3) for k, v in agents.done_at.items()}, "why": dict(agents.reason),
                "opened": opened, "hot": hot, "hot_at": int(hot_m or 0), "find": find}
         if time.time() - docs_at > 30:  # the als maintainer runs every 10 min

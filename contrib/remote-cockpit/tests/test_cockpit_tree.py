@@ -1109,8 +1109,8 @@ class DoneSeen(Base):
         self.assertIn("s499", st["seenDone"])
 
     def test_pane_focus_is_a_look(self):
-        e = {"type": "event", "name": "pane.focused", "payload": {}}
-        self.assertEqual(self.ck.feed_action(e), "focus")
+        e = {"type": "event", "name": "pane.focused", "workspace_id": "WS", "payload": {}}
+        self.assertEqual(self.ck.feed_action(e, workspace="WS"), "focus")
         self.assertEqual(self.ck.coalesce_actions(["focus", "focus", "put:a"]), ["focus", "put:a"])
 
 
@@ -1145,7 +1145,7 @@ class ReviewFixesDone(AgentStates):
         self.assertEqual(a.poll(), {"s1": "working"})  # screen, not the dead session's file
         a.files.proc_start = lambda pid: "1"
         a.files.cache.clear()
-        self.assertEqual(a.poll(), {"s1": "idle"})
+        self.assertEqual(a.poll(), {"s1": "done"})  # the live session's file: working -> idle
 
     def test_two_files_on_one_pane_keep_the_more_urgent_state(self):
         a = self.agents([("s1", "%5", "✳ idle", "0")])

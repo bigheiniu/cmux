@@ -29,7 +29,10 @@ resize in cmux are picked up within ~2s, click a folder to fold, click the layou
 label (or right-click it) to switch layouts. Drag a session onto a folder to
 refile it (rewrites the remote `tmux-groups.conf`, committed when it was clean).
 Each Claude Code session shows its state: ◐ working, ◆ waiting on a prompt,
-✓ finished and not yet looked at (cleared when attached). Those needing you are
+✓ finished and not yet looked at (cleared once you focus its slot or click it;
+slots stay attached, so attaching doesn't count). State comes from Claude Code's
+own `~/.claude/sessions/<pid>.json` on the host (busy / idle / waiting, and what it
+waits for), falling back to the pane title and screen. Those needing you are
 pinned in **★ Needs you** at the top; folders show how many wait.
 **Views** are named session sets with their own layout; switching views detaches
 the old view's tmux clients and attaches the new one's (a session may sit in
