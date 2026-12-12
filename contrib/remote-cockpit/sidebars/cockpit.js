@@ -576,10 +576,17 @@ function treeRowBody(r) {
       .color("accent")
       .fixedSize()
       .help(() => (r().slot ? `Open in pane ${r().slot}` : "")),
+    // Folder size as a small rounded badge, so it can't be read as an age.
+    Text(() => (r().kind === "folder" ? `${r().count}` : ""))
+      .font(fs(9.5))
+      .fixedSize()
+      .secondary()
+      .paddingHorizontal(() => (r().kind === "folder" ? 5 : 0))
+      .background(() => (r().kind === "folder" ? "#8883" : null))
+      .cornerRadius(7),
     Text(() => {
       const row = r();
-      if (row.kind === "folder") return `${row.count}`;
-      if (row.kind === "more" || row.slot) return "";
+      if (row.kind === "folder" || row.kind === "more" || row.slot) return "";
       return row.age;
     })
       .font(fs(10.5))

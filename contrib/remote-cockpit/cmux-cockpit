@@ -1922,6 +1922,7 @@ def clip(s, width):
 
 def age(seconds):
     """Coarse on purpose: every change re-sends the feed, so minutes step by 5."""
+    seconds = int(seconds)  # the host clock is fractional
     for unit, size in (("d", 86400), ("h", 3600)):
         if seconds >= size:
             return f"{seconds // size}{unit}"
