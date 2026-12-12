@@ -1161,23 +1161,29 @@ def new_agent_script(name, agent):
             f"tmux send-keys -t '={name}:' {NEW_AGENTS[agent]} Enter")
 
 
-def follow_renames(sessions, sids, ids):
-    """Slots follow a tmux rename. `sessions` is leaf -> session name, `sids`
-    the remembered leaf -> stable session key (updated in place), `ids` the
-    host's name -> key right now. Returns {leaf: new name} for slots whose
-    name is gone while their session lives on under another name."""
-    for leaf in [l for l in sids if not sessions.get(l)]:
-        del sids[leaf]
+def follow_renames(views, keys, ids):
+    """Slots follow a tmux rename. `views` is a list of leaf -> session name
+    maps (every view, shown or not), `keys` the remembered name -> stable
+    session key (session_id@created; updated in place), `ids` the host's
+    name -> key right now. The remembered key wins: a session renamed away
+    is followed even if something new took its old name. Nothing is kept per
+    slot, so reassigned or reused slots never jump. Returns, per view,
+    {leaf: new name}."""
     by_key = {k: n for n, k in ids.items()}
-    moved = {}
-    for leaf, name in sessions.items():
-        if not name:
-            continue
-        if name in ids:
-            sids[leaf] = ids[name]
-        elif by_key.get(sids.get(leaf)):
-            moved[leaf] = by_key[sids[leaf]]
-    return moved
+    referenced = {n for v in views for n in v.values() if n}
+    renamed = {n: by_key[keys[n]] for n in referenced
+               if keys.get(n) in by_key and by_key[keys[n]] != n}
+    fresh = {}
+    for n in referenced:
+        if n in renamed:
+            fresh[renamed[n]] = keys[n]
+        elif keys.get(n) in by_key:
+            fresh[n] = keys[n]
+        elif n in ids:
+            fresh[n] = ids[n]  # unknown or dead key (e.g. tmux restarted): learn it from the name
+    keys.clear()
+    keys.update(fresh)
+    return [{leaf: renamed[n] for leaf, n in v.items() if n in renamed} for v in views]
 
 
 def tree_session_names(tree):
@@ -2947,15 +2953,19 @@ def cmd_feeder(a):
 
     def follow_slot_renames(ids):
         st = load_state(host, tab)
-        sids = st.setdefault("sids", {})
-        before = dict(sids)
-        moved = follow_renames(st["sessions"], sids, ids)
-        for leaf, name in moved.items():
+        st.pop("sids", None)  # the first, per-slot version of this memory
+        keys = st.setdefault("sessionKeys", {})
+        before = dict(keys)
+        hidden = [v for v in st["views"] if v["name"] != st["view"]]
+        moved = follow_renames([st["sessions"]] + [v.get("sessions") or {} for v in hidden], keys, ids)
+        for leaf, name in moved[0].items():
             st["sessions"][leaf] = name  # the slot's tmux client stays attached; only the name changed
             surface = leaf_surface(rt, leaf)
             if surface:
                 cmux_bg("rename-tab", "--surface", surface, name)
-        if moved or sids != before:
+        for v, m in zip(hidden, moved[1:]):
+            v["sessions"].update(m)
+        if any(moved) or keys != before:
             save_state(host, tab, st)
 
     while True:
