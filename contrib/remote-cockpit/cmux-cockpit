@@ -759,7 +759,10 @@ class Stream:
                     # stdin stays open: when this process dies the remote side sees EOF and exits,
                     # so a closed pane never leaves an ssh stream behind.
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env=ssh_env(), text=True, bufsize=1, start_new_session=True)
+                    # errors=replace: a stream cut mid-character (restart, dropped link)
+                    # ends in half a UTF-8 sequence; that must not raise.
+                    env=ssh_env(), text=True, encoding="utf-8", errors="replace",
+                    bufsize=1, start_new_session=True)
                 # When ssh exits, end its group so a lingering proxy can't keep
                 # stdout open (the loop below would wait on it forever).
                 threading.Thread(target=lambda p=self.proc: (p.wait(), kill_group(p)), daemon=True).start()
@@ -782,8 +785,10 @@ class Stream:
                 self.proc.wait()
                 err = (self.proc.stderr.read() or "").strip().splitlines()
                 self.error = err[-1][:200] if err else f"ssh exited {self.proc.returncode}"
-            except OSError as e:
-                self.error = str(e)
+            except Exception as e:  # anything else would end this thread, and the stream, for good
+                self.error = f"{type(e).__name__}: {e}"[:200]
+                if self.proc and self.proc.poll() is None:
+                    kill_group(self.proc)
             if self.restarting:  # asked for (refresh), not a dropped link
                 self.restarting = False
                 backoff = 1
