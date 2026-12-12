@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F242E"/>
+      <stop offset="1" stop-color="#13161C"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <!-- Y: one stem (you) forking into parallel agents; the lit branch is the one waiting on you -->
+  <g fill="none" stroke-width="132" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#FFB224" d="M512 530 L716 290"/>
+    <path stroke="#F4F1EA" d="M512 790 V530 L308 290"/>
+  </g>
+</svg>
