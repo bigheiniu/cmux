@@ -1161,6 +1161,25 @@ def new_agent_script(name, agent):
             f"tmux send-keys -t '={name}:' {NEW_AGENTS[agent]} Enter")
 
 
+def follow_renames(sessions, sids, ids):
+    """Slots follow a tmux rename. `sessions` is leaf -> session name, `sids`
+    the remembered leaf -> stable session key (updated in place), `ids` the
+    host's name -> key right now. Returns {leaf: new name} for slots whose
+    name is gone while their session lives on under another name."""
+    for leaf in [l for l in sids if not sessions.get(l)]:
+        del sids[leaf]
+    by_key = {k: n for n, k in ids.items()}
+    moved = {}
+    for leaf, name in sessions.items():
+        if not name:
+            continue
+        if name in ids:
+            sids[leaf] = ids[name]
+        elif by_key.get(sids.get(leaf)):
+            moved[leaf] = by_key[sids[leaf]]
+    return moved
+
+
 def tree_session_names(tree):
     out, stack = set(), [tree or {}]
     while stack:
@@ -2926,6 +2945,19 @@ def cmd_feeder(a):
                 save_state(host, tab, st)
                 spawn_rebuild(host, tab)
 
+    def follow_slot_renames(ids):
+        st = load_state(host, tab)
+        sids = st.setdefault("sids", {})
+        before = dict(sids)
+        moved = follow_renames(st["sessions"], sids, ids)
+        for leaf, name in moved.items():
+            st["sessions"][leaf] = name  # the slot's tmux client stays attached; only the name changed
+            surface = leaf_surface(rt, leaf)
+            if surface:
+                cmux_bg("rename-tab", "--surface", surface, name)
+        if moved or sids != before:
+            save_state(host, tab, st)
+
     while True:
         while True:
             try:
@@ -2937,6 +2969,8 @@ def cmd_feeder(a):
                         host_clock["offset"] = tree_data["now"] - time.time()
                     tree_data["agents"] = effective_agents(tree_data["rawAgents"], tree_data.get("doneAt"),
                                                            {"seenDone": load_seen(host)})
+                if isinstance(tree_data, dict) and isinstance(tree_data.get("ids"), dict):
+                    follow_slot_renames(tree_data["ids"])
                 if isinstance(tree_data, dict) and "docs" in tree_data:
                     docs = tree_data["docs"]
                     try:
@@ -3530,11 +3564,16 @@ def tree_loop(script, find_sess=None):
             pv = previews.poll()
         except Exception:
             pv = {}
-        opened = {}
-        r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}\t#{session_last_attached}"],
+        opened, ids = {}, {}
+        r = subprocess.run(["tmux", "list-sessions", "-F",
+                            "#{session_id}@#{session_created}\t#{session_last_attached}\t#{session_name}"],
                            capture_output=True, text=True)
         for l in r.stdout.splitlines() if r.returncode == 0 else []:
-            n, _, t = l.rpartition("\t")
+            parts = l.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            key, t, n = parts
+            ids[n] = key
             if t.isdigit() and int(t) > 0:
                 opened[n] = int(t)
         recent = [row for row in rows if opened.get(row[0], 0) >= time.time() - HOT_SECONDS]
@@ -3551,7 +3590,7 @@ def tree_loop(script, find_sess=None):
                 find = None
         msg = {"tree": tree, "n": len(rows), "now": round(time.time(), 3), "agents": ag, "previews": pv,
                "doneAt": {k: round(v, 3) for k, v in agents.done_at.items()}, "why": dict(agents.reason),
-               "opened": opened, "hot": hot, "hot_at": int(hot_m or 0), "find": find}
+               "opened": opened, "ids": ids, "hot": hot, "hot_at": int(hot_m or 0), "find": find}
         if time.time() - docs_at > 30:  # the als maintainer runs every 10 min
             docs_at = time.time()
             try:
