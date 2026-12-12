@@ -1228,3 +1228,32 @@ class NewAgentSession(Base):
     def test_tree_session_names_walks_folders(self):
         tree = {"children": {"a": {"children": {}, "sessions": [{"name": "s1"}]}}, "sessions": [{"name": "s2"}]}
         self.assertEqual(self.ck.tree_session_names(tree), {"s1", "s2"})
+
+
+class FollowRenames(Base):
+    """A slot remembers its session by tmux's stable id, so a rename in tmux
+    (prefix-$) moves the slot to the new name instead of leaving it on a name
+    that is gone (and offering to create an empty session under it)."""
+
+    def test_renamed_session_moves_the_slot(self):
+        sids = {}
+        self.assertEqual(self.ck.follow_renames({"L1": "claude-1211-1717"}, sids, {"claude-1211-1717": "$101@100"}), {})
+        moved = self.ck.follow_renames({"L1": "claude-1211-1717"}, sids, {"rsi-project": "$101@100"})
+        self.assertEqual(moved, {"L1": "rsi-project"})
+
+    def test_a_session_still_under_its_name_stays(self):
+        sids = {"L1": "$101@100"}
+        self.assertEqual(self.ck.follow_renames({"L1": "a"}, sids, {"a": "$102@200", "b": "$101@100"}), {})
+        self.assertEqual(sids["L1"], "$102@200")  # now tracks the session that has the name
+
+    def test_unknown_or_restarted_server_ids_do_not_move(self):
+        # Never seen under its old name: nothing to follow.
+        self.assertEqual(self.ck.follow_renames({"L1": "gone"}, {}, {"other": "$1@5"}), {})
+        # After a tmux server restart ids are reused; the created time tells them apart.
+        self.assertEqual(self.ck.follow_renames({"L1": "gone"}, {"L1": "$1@5"}, {"other": "$1@9"}), {})
+
+    def test_empty_and_removed_slots(self):
+        sids = {"L1": "$1@5", "L9": "$2@5"}
+        self.assertEqual(self.ck.follow_renames({"L1": "", "L2": "x"}, sids, {"x": "$3@5", "y": "$1@5"}), {})
+        self.assertNotIn("L9", sids)  # the slot left the view
+        self.assertEqual(sids.get("L2"), "$3@5")
