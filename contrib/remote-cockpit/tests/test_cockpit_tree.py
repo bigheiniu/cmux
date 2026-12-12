@@ -1213,8 +1213,9 @@ class NewAgentSession(Base):
 
     def test_script_starts_the_agent_in_a_shell_that_outlives_it(self):
         s = self.ck.new_agent_script("claude-1211-1705", "claude")
-        self.assertIn("tmux new-session -d -s claude-1211-1705", s)
-        self.assertIn("send-keys -t =claude-1211-1705: claude Enter", s)
+        self.assertIn("tmux new-session -d -s 'claude-1211-1705'", s)
+        # Quoted: on a zsh login shell a bare =word is a command lookup.
+        self.assertIn("send-keys -t '=claude-1211-1705:' claude Enter", s)
         self.assertIn("&&", s)
 
     def test_only_known_agents_run(self):

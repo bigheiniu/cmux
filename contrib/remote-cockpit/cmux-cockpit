@@ -1135,6 +1135,43 @@ def feed_action(ev, workspace=None):
     return None
 
 
+NEW_AGENTS = {"claude": "claude", "codex": "codex"}  # button value -> command on the host
+SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
+
+
+def new_session_name(agent, existing, now=None):
+    """claude-MMDD-HHMM, with -2, -3 ... when that name is taken."""
+    now = now or datetime.datetime.now()
+    base = f"{agent}-{now:%m%d-%H%M}"
+    name, i = base, 1
+    while name in existing:
+        i += 1
+        name = f"{base}-{i}"
+    return name
+
+
+def new_agent_script(name, agent):
+    """Shell for the host: a detached tmux session whose shell starts the agent,
+    so the session (and its scrollback) stays when the agent exits."""
+    if agent not in NEW_AGENTS or not SESSION_NAME.match(name or ""):
+        raise ValueError("unknown agent or bad session name")
+    # The name is checked above, so single quotes are enough; they also stop a
+    # zsh login shell from reading "=name" as a command lookup.
+    return (f"tmux new-session -d -s '{name}' -c \"$HOME\" && "
+            f"tmux send-keys -t '={name}:' {NEW_AGENTS[agent]} Enter")
+
+
+def tree_session_names(tree):
+    out, stack = set(), [tree or {}]
+    while stack:
+        node = stack.pop()
+        for s in node.get("sessions") or []:
+            if isinstance(s, dict) and isinstance(s.get("name"), str):
+                out.add(s["name"])
+        stack.extend((node.get("children") or {}).values())
+    return out
+
+
 def coalesce_actions(items):
     """Collapse runs of "reconcile" / "focus": one pass adopts the whole layout change."""
     out = []
@@ -2840,6 +2877,23 @@ def cmd_feeder(a):
                 save_state(host, tab, st)
         elif verb == "view" and arg:
             switch_view(host, tab, arg)
+        elif verb == "newagent" and arg in NEW_AGENTS:  # pane tab bar: tmux + claude / codex
+            reconcile(host, tab)  # the pane you clicked in is the active one
+            st = load_state(host, tab)
+            name = new_session_name(arg, tree_session_names((tree_data or {}).get("tree")))
+            try:
+                ok = run_ssh(ssh_cmd(host) + [new_agent_script(name, arg)], timeout=20).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+            if ok and st.get("active"):
+                placed = add_tab(host, tab, st["active"], name)
+                if placed:
+                    st = load_state(host, tab)
+                    st["active"] = placed
+                    touch_mru(st, placed)
+                    save_state(host, tab, st)
+                    focus_leaf(host, tab, placed)
+                tree.restart()  # show the new session in the sidebar now
         elif verb == "newview":
             switch_view(host, tab, "", create=True)
         elif verb == "delview" and arg:
