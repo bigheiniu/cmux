@@ -1231,29 +1231,44 @@ class NewAgentSession(Base):
 
 
 class FollowRenames(Base):
-    """A slot remembers its session by tmux's stable id, so a rename in tmux
-    (prefix-$) moves the slot to the new name instead of leaving it on a name
-    that is gone (and offering to create an empty session under it)."""
+    """Sessions are remembered by tmux's stable key (session_id@created), per
+    name, host-wide: a rename in tmux moves every view's slot that shows the
+    old name, instead of leaving it on a name that is gone (and offering to
+    create an empty session under it)."""
+
+    def follow(self, views, keys, ids):
+        return self.ck.follow_renames(views, keys, ids)
 
     def test_renamed_session_moves_the_slot(self):
-        sids = {}
-        self.assertEqual(self.ck.follow_renames({"L1": "claude-1211-1717"}, sids, {"claude-1211-1717": "$101@100"}), {})
-        moved = self.ck.follow_renames({"L1": "claude-1211-1717"}, sids, {"rsi-project": "$101@100"})
-        self.assertEqual(moved, {"L1": "rsi-project"})
+        keys = {}
+        self.assertEqual(self.follow([{"L1": "claude-1"}], keys, {"claude-1": "$101@100"}), [{}])
+        self.assertEqual(self.follow([{"L1": "claude-1"}], keys, {"rsi-project": "$101@100"}), [{"L1": "rsi-project"}])
+        self.assertEqual(keys, {"rsi-project": "$101@100"})
 
-    def test_a_session_still_under_its_name_stays(self):
-        sids = {"L1": "$101@100"}
-        self.assertEqual(self.ck.follow_renames({"L1": "a"}, sids, {"a": "$102@200", "b": "$101@100"}), {})
-        self.assertEqual(sids["L1"], "$102@200")  # now tracks the session that has the name
+    def test_hidden_views_follow_too(self):
+        keys = {}
+        self.follow([{"L1": "a"}, {"L7": "foo"}], keys, {"a": "$1@1", "foo": "$2@1"})
+        self.assertEqual(self.follow([{"L1": "a"}, {"L7": "foo"}], keys, {"a": "$1@1", "rsi-foo": "$2@1"}),
+                         [{}, {"L7": "rsi-foo"}])
 
-    def test_unknown_or_restarted_server_ids_do_not_move(self):
-        # Never seen under its old name: nothing to follow.
-        self.assertEqual(self.ck.follow_renames({"L1": "gone"}, {}, {"other": "$1@5"}), {})
-        # After a tmux server restart ids are reused; the created time tells them apart.
-        self.assertEqual(self.ck.follow_renames({"L1": "gone"}, {"L1": "$1@5"}, {"other": "$1@9"}), {})
+    def test_the_key_wins_over_a_new_session_under_the_old_name(self):
+        keys = {"a": "$1@1"}
+        # a was renamed to b, then something created a fresh "a": the slot follows its session.
+        self.assertEqual(self.follow([{"L1": "a"}], keys, {"a": "$9@5", "b": "$1@1"}), [{"L1": "b"}])
 
-    def test_empty_and_removed_slots(self):
-        sids = {"L1": "$1@5", "L9": "$2@5"}
-        self.assertEqual(self.ck.follow_renames({"L1": "", "L2": "x"}, sids, {"x": "$3@5", "y": "$1@5"}), {})
-        self.assertNotIn("L9", sids)  # the slot left the view
-        self.assertEqual(sids.get("L2"), "$3@5")
+    def test_swapped_names_follow_their_sessions(self):
+        keys = {"a": "$1@1", "b": "$2@1"}
+        self.assertEqual(self.follow([{"L1": "a", "L2": "b"}], keys, {"b": "$1@1", "a": "$2@1"}),
+                         [{"L1": "b", "L2": "a"}])
+
+    def test_reassigned_or_reused_slots_never_jump(self):
+        keys = {"a": "$1@1"}
+        # A slot given a name that is not on the host (yet) stays on it; nothing is stored per slot.
+        self.assertEqual(self.follow([{"L1": "newone"}, {"L1": "a"}], keys, {"a": "$1@1"}), [{}, {}])
+        self.assertEqual(self.follow([{"L1": "gone"}], {}, {"other": "$1@5"}), [{}])
+
+    def test_dead_keys_refresh_from_the_name_and_unused_names_are_forgotten(self):
+        keys = {"a": "$1@5", "old": "$3@5"}
+        # A tmux server restart reuses ids; the created time tells them apart.
+        self.assertEqual(self.follow([{"L1": "a"}], keys, {"a": "$1@9", "x": "$3@5"}), [{}])
+        self.assertEqual(keys, {"a": "$1@9"})
