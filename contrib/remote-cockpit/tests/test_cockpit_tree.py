@@ -1272,3 +1272,13 @@ class FollowRenames(Base):
         # A tmux server restart reuses ids; the created time tells them apart.
         self.assertEqual(self.follow([{"L1": "a"}], keys, {"a": "$1@9", "x": "$3@5"}), [{}])
         self.assertEqual(keys, {"a": "$1@9"})
+
+
+class RenameIds(Base):
+    def test_a_failed_poll_does_not_wipe_the_memory(self):
+        ids = self.ck.rename_ids
+        self.assertIsNone(ids({"n": 3, "ids": {}}))  # list-sessions failed while sessions exist
+        self.assertIsNone(ids({"n": 3}))  # an older host script
+        self.assertIsNone(ids({"n": 3, "ids": "x"}))
+        self.assertEqual(ids({"n": 0, "ids": {}}), {})  # really no sessions
+        self.assertEqual(ids({"n": 1, "ids": {"a": "$1@1"}}), {"a": "$1@1"})
