@@ -1005,3 +1005,110 @@ class FeedEvents(Base):
     def test_reconcile_bursts_collapse(self):
         self.assertEqual(self.ck.coalesce_actions(["reconcile", "reconcile", "put:a", "reconcile", "reconcile"]),
                          ["reconcile", "put:a", "reconcile"])
+
+
+class AgentStates(Base):
+    """Remote Agents.poll: a finished session stays "done" while its slot is
+    attached, and Claude's own ~/.claude/sessions/<pid>.json files take
+    precedence over the screen."""
+
+    def agents(self, panes, captures=None):
+        import subprocess as sp
+        src = self.ck.REMOTE
+        i, j = src.index("PANE_FMT = "), src.index("PREVIEW_FMT = ")
+        self.calls = []
+        test = self
+
+        def run(argv, **kw):
+            test.calls.append(argv)
+            if argv[:4] == ["tmux", "-u", "list-panes", "-a"]:
+                out = "\n".join("\t".join(p) for p in test.panes)
+            elif "capture-pane" in argv:
+                out = (captures or {}).get(argv[argv.index("-t") + 1], "")
+            else:
+                out = ""
+            return sp.CompletedProcess(argv, 0, out.encode(), b"")
+
+        fake = type("SP", (), {"run": staticmethod(run), "CompletedProcess": sp.CompletedProcess})
+        ns = {"re": __import__("re"), "os": __import__("os"), "json": json, "time": time,
+              "subprocess": fake, "HOME": self.tmp.name}
+        exec(src[i:j], ns)
+        self.panes = panes
+        self.sessions = Path(self.tmp.name) / ".claude" / "sessions"
+        self.sessions.mkdir(parents=True, exist_ok=True)
+        return ns["Agents"]()
+
+    def write(self, pid, tmux, status, waiting=None, raw=None):
+        d = {"pid": pid, "tmux": tmux, "status": status, "statusUpdatedAt": 1}
+        if waiting:
+            d["waitingFor"] = waiting
+        (self.sessions / f"{pid}.json").write_text(raw if raw is not None else json.dumps(d))
+
+    def test_done_survives_an_attached_slot(self):
+        a = self.agents([("s1", "%1", "⠋ work", "1")])
+        a.poll()
+        self.panes = [("s1", "%1", "✳ idle", "1")]
+        self.assertEqual(a.poll(), {"s1": "done"})
+        self.assertEqual(a.poll(), {"s1": "done"})  # attached is not "looked at"
+        self.assertIn("s1", a.done_at)
+        self.panes = [("s1", "%1", "⠋ work", "1")]
+        self.assertEqual(a.poll(), {"s1": "working"})
+        self.assertNotIn("s1", a.done_at)
+
+    def test_sessions_file_wins_over_the_screen_and_skips_its_capture(self):
+        a = self.agents([("s1", "%5", "✳ idle", "1"), ("s2", "%6", "✳ idle", "0")])
+        self.write(os.getpid(), "s1:@1.%5", "waiting", "permission prompt")
+        self.assertEqual(a.poll(), {"s1": "waiting", "s2": "idle"})
+        self.assertEqual(a.reason, {"s1": "permission prompt"})
+        captured = [c[c.index("-t") + 1] for c in self.calls if "capture-pane" in c]
+        self.assertEqual(captured, ["%6"])
+
+    def test_busy_file_means_working(self):
+        a = self.agents([("s1", "%5", "✳ idle", "0")])
+        self.write(os.getpid(), "s1:@1.%5", "busy")
+        self.assertEqual(a.poll(), {"s1": "working"})
+
+    def test_dead_or_unknown_files_fall_back_to_the_screen(self):
+        a = self.agents([("s1", "%5", "⠋ work", "0"), ("s2", "%6", "✳ idle", "0")])
+        self.write(2 ** 22 + 12345, "s1:@1.%5", "idle")  # no such process
+        self.write(os.getpid(), "s2:@2.%6", "shell")
+        self.assertEqual(a.poll(), {"s1": "working", "s2": "idle"})
+
+    def test_half_written_file_keeps_the_last_good_state(self):
+        a = self.agents([("s1", "%5", "✳ idle", "0")])
+        self.write(os.getpid(), "s1:@1.%5", "busy")
+        self.assertEqual(a.poll(), {"s1": "working"})
+        f = self.sessions / f"{os.getpid()}.json"
+        f.write_text('{"pid": 1, "tmux": "s1:@1.%5", "sta')
+        os.utime(f, (time.time() + 5, time.time() + 5))
+        self.assertEqual(a.poll(), {"s1": "working"})
+
+
+class DoneSeen(Base):
+    """The feeder hides a "done" once you have looked at that session after it
+    finished: focused its slot, or clicked it."""
+
+    def test_done_is_hidden_after_a_look_and_shows_again_for_the_next_finish(self):
+        eff = self.ck.effective_agents
+        st = {}
+        agents = {"a": "done", "b": "done", "c": "working"}
+        done_at = {"a": 100.0, "b": 100.0}
+        self.assertEqual(eff(agents, done_at, st), agents)
+        self.ck.mark_seen(st, "a", 150.0)
+        self.assertEqual(eff(agents, done_at, st), {"a": "idle", "b": "done", "c": "working"})
+        self.assertEqual(eff(agents, {"a": 200.0, "b": 100.0}, st)["a"], "done")  # finished again later
+        self.ck.mark_seen(st, "", 1.0)
+        self.ck.mark_seen(st, None, 1.0)
+        self.assertEqual(set(st["seenDone"]), {"a"})
+
+    def test_seen_marks_are_bounded(self):
+        st = {}
+        for i in range(500):
+            self.ck.mark_seen(st, f"s{i}", float(i))
+        self.assertLessEqual(len(st["seenDone"]), self.ck.SEEN_DONE_CAP)
+        self.assertIn("s499", st["seenDone"])
+
+    def test_pane_focus_is_a_look(self):
+        e = {"type": "event", "name": "pane.focused", "payload": {}}
+        self.assertEqual(self.ck.feed_action(e), "focus")
+        self.assertEqual(self.ck.coalesce_actions(["focus", "focus", "put:a"]), ["focus", "put:a"])
