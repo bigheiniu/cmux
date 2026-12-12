@@ -1197,3 +1197,33 @@ class ReviewFixesFeeder(Base):
         self.assertEqual(posts, [])
         n.update({"A": "idle"}, {}, {}, {"A"}, "WS", {})  # you looked at it
         self.assertEqual(posts, ["ID"])
+
+
+class NewAgentSession(Base):
+    """Tab bar buttons "tmux + claude" / "tmux + codex": a fresh tmux session on
+    the host, the agent started in its shell, opened as a tab in the pane."""
+
+    def test_names_are_dated_and_unique(self):
+        import datetime
+        now = datetime.datetime(2026, 12, 11, 17, 5)
+        name = self.ck.new_session_name
+        self.assertEqual(name("claude", set(), now), "claude-1211-1705")
+        self.assertEqual(name("codex", {"codex-1211-1705"}, now), "codex-1211-1705-2")
+        self.assertEqual(name("codex", {"codex-1211-1705", "codex-1211-1705-2"}, now), "codex-1211-1705-3")
+
+    def test_script_starts_the_agent_in_a_shell_that_outlives_it(self):
+        s = self.ck.new_agent_script("claude-1211-1705", "claude")
+        self.assertIn("tmux new-session -d -s claude-1211-1705", s)
+        self.assertIn("send-keys -t =claude-1211-1705: claude Enter", s)
+        self.assertIn("&&", s)
+
+    def test_only_known_agents_run(self):
+        for bad in ("rm -rf ~", "claude; curl x", "", "bash"):
+            with self.assertRaises(ValueError):
+                self.ck.new_agent_script("x-1", bad)
+        with self.assertRaises(ValueError):
+            self.ck.new_agent_script("bad name;", "claude")
+
+    def test_tree_session_names_walks_folders(self):
+        tree = {"children": {"a": {"children": {}, "sessions": [{"name": "s1"}]}}, "sessions": [{"name": "s2"}]}
+        self.assertEqual(self.ck.tree_session_names(tree), {"s1", "s2"})
