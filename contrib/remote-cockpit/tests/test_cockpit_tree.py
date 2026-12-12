@@ -499,6 +499,9 @@ class FeedSize(Base):
         self.assertEqual([self.ck.age(s) for s in (0, 299, 300, 599, 3599, 3600, 90000)],
                          ["now", "now", "5m", "5m", "55m", "1h", "1d"])
 
+    def test_ages_are_whole_numbers_when_the_host_clock_is_fractional(self):
+        self.assertEqual([self.ck.age(s) for s in (50400.7, 90000.25, 599.9)], ["14h", "1d", "5m"])
+
 
 class Appearance(Base):
     def test_sidebar_font_size_sets_the_scale(self):
