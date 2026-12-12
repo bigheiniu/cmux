@@ -1112,3 +1112,85 @@ class DoneSeen(Base):
         e = {"type": "event", "name": "pane.focused", "payload": {}}
         self.assertEqual(self.ck.feed_action(e), "focus")
         self.assertEqual(self.ck.coalesce_actions(["focus", "focus", "put:a"]), ["focus", "put:a"])
+
+
+class ReviewFixesDone(AgentStates):
+    """Fixes from the review of done-until-looked and the sessions files."""
+
+    def test_in_place_rewrite_with_trailing_bytes_reads_the_new_status(self):
+        a = self.agents([("s1", "%5", "✳ idle", "0")])
+        self.write(os.getpid(), "s1:@1.%5", "waiting", "permission prompt")
+        self.assertEqual(a.poll(), {"s1": "waiting"})
+        f = self.sessions / f"{os.getpid()}.json"
+        new = json.dumps({"pid": os.getpid(), "tmux": "s1:@1.%5", "status": "busy"})
+        f.write_text(new + '}, "waitingFor": "permission prompt"}')
+        os.utime(f, (time.time() + 5, time.time() + 5))
+        self.assertEqual(a.poll(), {"s1": "working"})
+
+    def test_unparsable_file_is_retried_without_an_mtime_change(self):
+        a = self.agents([("s1", "%5", "⠋ work", "0")])
+        f = self.sessions / f"{os.getpid()}.json"
+        f.write_text('{"pid": ')
+        self.assertEqual(a.poll(), {"s1": "working"})
+        st = os.stat(f)
+        f.write_text(json.dumps({"pid": os.getpid(), "tmux": "s1:@1.%5", "status": "waiting"}))
+        os.utime(f, (st.st_atime, st.st_mtime))  # same mtime (coarse clock)
+        self.assertEqual(a.poll(), {"s1": "waiting"})
+
+    def test_reused_pid_is_ignored(self):
+        a = self.agents([("s1", "%5", "⠋ work", "0")])
+        a.files.proc_start = lambda pid: "999"
+        d = {"pid": os.getpid(), "tmux": "s1:@1.%5", "status": "idle", "procStart": "1"}
+        (self.sessions / f"{os.getpid()}.json").write_text(json.dumps(d))
+        self.assertEqual(a.poll(), {"s1": "working"})  # screen, not the dead session's file
+        a.files.proc_start = lambda pid: "1"
+        a.files.cache.clear()
+        self.assertEqual(a.poll(), {"s1": "idle"})
+
+    def test_two_files_on_one_pane_keep_the_more_urgent_state(self):
+        a = self.agents([("s1", "%5", "✳ idle", "0")])
+        for pid, status in ((os.getpid(), "idle"), (os.getppid(), "waiting")):
+            (self.sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "tmux": "s1:@1.%5", "status": status}))
+        self.assertEqual(a.poll(), {"s1": "waiting"})
+
+
+class ReviewFixesFeeder(Base):
+    def test_focus_counts_only_for_this_cockpit_workspace(self):
+        e = {"type": "event", "name": "pane.focused", "workspace_id": "OTHER", "payload": {}}
+        self.assertEqual(self.ck.feed_action(e, workspace="WS"), "reconcile")
+        e["workspace_id"] = "WS"
+        self.assertEqual(self.ck.feed_action(e, workspace="WS"), "focus")
+
+    def test_look_target_is_the_session_just_shown(self):
+        st = {"sessions": {"p1": "old", "p2": "b"}, "active": "p1"}
+        t = self.ck.look_target
+        self.assertEqual(t("put:new", st), "new")
+        self.assertEqual(t("putin:p2:fresh", st), "fresh")
+        self.assertEqual(t("splitwith:right:x", st), "x")
+        self.assertEqual(t("drop:" + json.dumps({"session": "d"}), st), "d")
+        self.assertEqual(t("slot:p2", st), "b")
+        self.assertEqual(t("focus", st), "old")
+        self.assertIsNone(t("refresh", st))
+
+    def test_seen_marks_are_shared_by_every_tab_on_the_host(self):
+        self.ck.record_look("h", "a", 150.0)
+        self.assertEqual(self.ck.load_seen("h"), {"a": 150.0})
+        shown = self.ck.effective_agents({"a": "done"}, {"a": 100.0}, {"seenDone": self.ck.load_seen("h")})
+        self.assertEqual(shown, {"a": "idle"})
+        self.assertEqual(self.ck.load_seen("other"), {})
+
+    def test_a_look_withdraws_a_finished_notice_after_the_stream_restarted(self):
+        posts = []
+        n = self.ck.Notifier(Path(self.tmp.name) / "n.json", Path(self.tmp.name) / "n.lock")
+        n._post = lambda name, a, args: n.posted.__setitem__(name, [a, "ID"])
+        n._withdraw = lambda ids: posts.extend(i for i in ids if i)
+        n.update({"A": "working"}, {}, {}, set(), "WS", {})
+        n.update({"A": "done"}, {}, {}, set(), "WS", {})
+        import threading
+        for t in threading.enumerate():
+            if t is not threading.current_thread() and t.daemon:
+                t.join(0.2)
+        n.update({"A": "idle"}, {}, {}, set(), "WS", {})  # remote restarted: unread forgotten
+        self.assertEqual(posts, [])
+        n.update({"A": "idle"}, {}, {}, {"A"}, "WS", {})  # you looked at it
+        self.assertEqual(posts, ["ID"])
