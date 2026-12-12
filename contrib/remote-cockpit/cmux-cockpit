@@ -1186,6 +1186,16 @@ def follow_renames(views, keys, ids):
     return [{leaf: renamed[n] for leaf, n in v.items() if n in renamed} for v in views]
 
 
+def rename_ids(msg):
+    """The tree message's name -> session key map, or None when it can't be
+    trusted: missing (an older host script) or empty while the host still
+    lists sessions (that list-sessions call failed)."""
+    ids = msg.get("ids")
+    if not isinstance(ids, dict) or (not ids and msg.get("n")):
+        return None
+    return ids
+
+
 def tree_session_names(tree):
     out, stack = set(), [tree or {}]
     while stack:
@@ -2967,6 +2977,10 @@ def cmd_feeder(a):
             v["sessions"].update(m)
         if any(moved) or keys != before:
             save_state(host, tab, st)
+        if moved[0]:
+            # Slots attach by name: reattach so the pane surely shows the session its
+            # label now names (it may have reattached by the old name in the meantime).
+            kick(host, tab, list(moved[0]))
 
     while True:
         while True:
@@ -2979,8 +2993,8 @@ def cmd_feeder(a):
                         host_clock["offset"] = tree_data["now"] - time.time()
                     tree_data["agents"] = effective_agents(tree_data["rawAgents"], tree_data.get("doneAt"),
                                                            {"seenDone": load_seen(host)})
-                if isinstance(tree_data, dict) and isinstance(tree_data.get("ids"), dict):
-                    follow_slot_renames(tree_data["ids"])
+                if isinstance(tree_data, dict) and rename_ids(tree_data) is not None:
+                    follow_slot_renames(rename_ids(tree_data))
                 if isinstance(tree_data, dict) and "docs" in tree_data:
                     docs = tree_data["docs"]
                     try:
