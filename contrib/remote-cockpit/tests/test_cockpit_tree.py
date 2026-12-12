@@ -1282,3 +1282,26 @@ class RenameIds(Base):
         self.assertIsNone(ids({"n": 3, "ids": "x"}))
         self.assertEqual(ids({"n": 0, "ids": {}}), {})  # really no sessions
         self.assertEqual(ids({"n": 1, "ids": {"a": "$1@1"}}), {"a": "$1@1"})
+
+
+class StreamSurvivesBadBytes(Base):
+    def test_a_cut_utf8_character_does_not_kill_the_stream(self):
+        # A stream killed mid-character (restart, dropped link) leaves half a UTF-8
+        # sequence at EOF; the reader must reconnect, not die for good.
+        import os, time
+        ck = self.ck
+        saved = ck.ssh_cmd, ck.remote_python, ck.ssh_env
+        ck.ssh_cmd = lambda host, **k: ["sh", "-c"]
+        ck.remote_python = lambda mode, *a: "printf '{\"a\":1}\\n\\351'"
+        ck.ssh_env = lambda: dict(os.environ)
+        try:
+            s = ck.Stream("h", "tree")
+            got, deadline = [], time.time() + 8
+            while len(got) < 2 and time.time() < deadline:
+                try:
+                    got.append(s.q.get(timeout=0.5))
+                except Exception:
+                    pass
+            self.assertEqual(got, [{"a": 1}, {"a": 1}])  # it reconnected after the bad byte
+        finally:
+            ck.ssh_cmd, ck.remote_python, ck.ssh_env = saved
