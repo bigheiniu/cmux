@@ -66,3 +66,29 @@ too, with a `sidebarEmit` action in the global cmux.json:
 
 Opt-in: `COCKPIT_NOTIFY=1` (macOS reminders), `COCKPIT_NEEDS_YOU=1` (the pinned ★ Needs you
 folder). The VIEWS section is hidden unless `SHOW_VIEWS` is set in `sidebars/cockpit.js`.
+
+## Scripting the host: run, wait, events, capture, send
+
+Agents and scripts can start sessions on the host and block on them instead of
+sleeping and reading screens. From the Mac these go over ssh (`--host H` anywhere);
+on the host the same commands are `~/.local/bin/cockpit ...`.
+
+```sh
+cockpit run --name t1 --cwd ~/src/api -- make test   # new tmux session; prints {"session": "t1", "seq": N}
+cockpit wait t1 --timeout 600                        # exit status: done 0, waiting 2, gone 3, timeout 124,
+                                                     #   or the command's own code once it exits
+cockpit run --name fix -- claude "fix the failing test"
+cockpit wait fix                                     # returns when Claude finishes or needs you
+cockpit capture fix --lines 200                      # screen plus 200 lines of scrollback
+cockpit send fix "yes" --enter && cockpit wait fix --new   # --new: ignore the state from before the send
+cockpit events --follow [--session fix] [--since SEQ]      # JSON lines: session, from, to, why, code, seq
+```
+
+`--until done|waiting|exit` narrows what ends a wait (default: done or waiting).
+A host-side daemon (`eventd`, one per host, detached from any ssh link) polls tmux
+every 2s, using the same agent detection as the sidebar, and appends state changes
+to `~/.cache/cmux-cockpit/events.jsonl`. `state.json` next to it is the current
+snapshot. Any of these commands, or `cockpit up`, starts the daemon when it isn't
+running, and restarts it when a newer cockpit has rewritten
+`~/.cache/cmux-cockpit/cockpit-host.py`. `~/.local/bin/cockpit` is only written
+when nothing else owns that name.

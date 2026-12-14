@@ -725,9 +725,48 @@ def warm_master(host):
     return ensure_master(host)
 
 
-def remote_python(mode, *args):
-    boot = "import base64;exec(base64.b64decode('%s').decode())" % base64.b64encode(REMOTE.encode()).decode()
-    return "python3 -u -c %s %s" % (shlex.quote(boot), " ".join(shlex.quote(a) for a in (mode, *args)))
+def remote_python(mode, *args, ssh_verb=False):
+    # S keeps the source around so the host can save itself as cockpit-host.py
+    # (the event daemon and the host-side `cockpit` command run from that file).
+    boot = "import base64;S=base64.b64decode('%s').decode();exec(S)" % base64.b64encode(REMOTE.encode()).decode()
+    env = "COCKPIT_SSH=1 " if ssh_verb else ""
+    return env + "python3 -u -c %s %s" % (shlex.quote(boot), " ".join(shlex.quote(a) for a in (mode, *args)))
+
+
+HOST_VERBS = ("run", "wait", "events", "capture", "send")
+
+
+def split_host(argv):
+    """`cockpit wait fix-1 --host dev03 --new` -> ("dev03", ["fix-1", "--new"]).
+    Everything but --host goes to the host untouched."""
+    host, rest, i = DEFAULT_HOST, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            rest.extend(argv[i:])
+            break
+        if a == "--host" and i + 1 < len(argv):
+            host, i = argv[i + 1], i + 2
+            continue
+        if a.startswith("--host="):
+            host = a.split("=", 1)[1]
+        else:
+            rest.append(a)
+        i += 1
+    return host, rest
+
+
+def cmd_host_verb(verb, argv):
+    """run / wait / events / capture / send on the host over ssh; the host's
+    exit status (wait's done/waiting/exit code) becomes ours."""
+    host, rest = split_host(argv)
+    proc = subprocess.Popen(ssh_cmd(host) + [remote_python(verb, *rest, ssh_verb=True)],
+                            stdin=subprocess.PIPE, env=ssh_env(), start_new_session=True)
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        kill_group(proc)
+        return 130
 
 
 class Stream:
@@ -3202,7 +3241,7 @@ def cmd_down(a):
 # --------------------------------------------------------- remote side ----
 
 REMOTE = r'''
-import base64, datetime, importlib.util, json, os, re, subprocess, sys, time
+import argparse, base64, datetime, fcntl, importlib.util, json, os, re, shlex, subprocess, sys, time
 HOME = os.path.expanduser("~")
 CACHE = os.path.join(HOME, ".cache", "cmux-cockpit")
 os.makedirs(CACHE, exist_ok=True)
@@ -3214,7 +3253,11 @@ def _watch_stdin():
     except OSError:
         pass
     os._exit(0)
-if sys.argv[1] in ("tree", "stats"):  # long-lived streams end with their local side
+if len(sys.argv) < 2:
+    sys.exit("usage: cockpit {run,wait,events,capture,send} ... (see `cockpit <verb> -h`)")
+# Long-lived streams end with their local side; so do host verbs called over ssh
+# (COCKPIT_SSH=1), but not when an agent on the host runs them with no stdin.
+if sys.argv[1] in ("tree", "stats") or (os.environ.get("COCKPIT_SSH") and sys.argv[1] != "eventd"):
     threading.Thread(target=_watch_stdin, daemon=True).start()
 FMT = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}"
 
@@ -3547,6 +3590,10 @@ def load_docs():
     return out
 
 def tree_loop(script, find_sess=None):
+    try:
+        ensure_eventd()  # the cockpit coming up keeps the host's event daemon alive
+    except Exception:
+        pass
     agents = Agents()
     previews = Previews()
     script = os.path.expanduser(script)
@@ -3917,8 +3964,410 @@ def stats_loop():
         emit(out)
         time.sleep(10)
 
+# ---------------------------------------------------------------- events --
+# A host-side daemon (eventd) turns session state changes into an append-only
+# log, so agents and scripts on the host or the Mac can block on them
+# (`cockpit wait`) instead of sleeping and reading screens. It runs detached
+# from any ssh link, one per host (flock), from ~/.cache/cmux-cockpit/cockpit-host.py.
+EVENTS = os.path.join(CACHE, "events.jsonl")
+SNAP = os.path.join(CACHE, "state.json")
+EVENTD_LOCK = os.path.join(CACHE, "eventd.lock")
+HOST_PY = os.path.join(CACHE, "cockpit-host.py")
+SHIM = os.path.join(HOME, ".local", "bin", "cockpit")
+SHIM_MARK = "# cmux-cockpit host shim"
+EVENTS_MAX = 4 << 20  # then events.jsonl becomes events.jsonl.1
+EVENTD_TICK = 2
+RUN_FMT = "#{session_name}\t#{@cockpit_run}\t#{@cockpit_exit}"
+HOST_SESSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
+# What each --until accepts; exited and gone always end a wait (nothing more will come).
+WAIT_UNTIL = {"any": ("done", "waiting"), "done": ("done",), "waiting": ("waiting",), "exit": ()}
+WAIT_GONE, WAIT_TIMEOUT, WAIT_WAITING = 3, 124, 2
+
+def build_snapshot(agents, reasons, runs, live):
+    """session -> {"state", ["why"], ["code"]}. A command started by `cockpit run`
+    that has exited wins, then the agent state, then "running" for a run
+    command still going. Sessions with nothing known are left out."""
+    out = {}
+    for s in live:
+        run = runs.get(s) or {}
+        if run.get("exit") not in (None, ""):
+            try:
+                code = int(run["exit"])
+            except ValueError:
+                code = 1
+            out[s] = {"state": "exited", "code": code}
+        elif s in agents:
+            out[s] = {"state": agents[s]}
+            if reasons.get(s):
+                out[s]["why"] = reasons[s]
+        elif run.get("run"):
+            out[s] = {"state": "running"}
+    return out
+
+def diff_snapshot(prev, cur):
+    """Events for what changed: {"session", "from", "to", ["why"], ["code"]}."""
+    evs = []
+    for s in sorted(set(prev) | set(cur)):
+        a, b = prev.get(s), cur.get(s)
+        if b is None:
+            if a and a.get("state") not in (None, "gone"):
+                evs.append({"session": s, "from": a.get("state"), "to": "gone"})
+            continue
+        if a == b:
+            continue
+        ev = {"session": s, "from": (a or {}).get("state"), "to": b["state"]}
+        for k in ("why", "code"):
+            if k in b:
+                ev[k] = b[k]
+        if a and a.get("state") == b["state"] and ev.get("why") == a.get("why"):
+            continue
+        evs.append(ev)
+    return evs
+
+def wait_hit(st, until):
+    """Exit status that ends a wait on this state, or None to keep waiting:
+    done 0, waiting 2, exited -> the command's own code, gone 3."""
+    s = (st or {}).get("state")
+    if s == "exited":
+        return max(0, min(255, int(st.get("code") or 0)))
+    if s == "gone":
+        return WAIT_GONE
+    if s in WAIT_UNTIL[until]:
+        return 0 if s == "done" else WAIT_WAITING
+    return None
+
+class EventLog:
+    """events.jsonl, one JSON object per line with a host-wide increasing seq."""
+    def __init__(self, path=EVENTS, max_bytes=EVENTS_MAX):
+        self.path, self.max_bytes = path, max_bytes
+        self.seq = 0
+        for p in (path + ".1", path):
+            last = last_event(p)
+            if last:
+                self.seq = max(self.seq, int(last.get("seq") or 0))
+
+    def append(self, ev, now=None):
+        try:
+            if os.path.getsize(self.path) > self.max_bytes:
+                os.replace(self.path, self.path + ".1")
+        except OSError:
+            pass
+        self.seq += 1
+        ev = dict(ev, seq=self.seq, ts=round(now or time.time(), 3))
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        return ev
+
+def last_event(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return None
+
+def read_events(since=0, session=None, path=EVENTS):
+    out = []
+    for p in (path + ".1", path):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if int(ev.get("seq") or 0) > since and (session is None or ev.get("session") == session):
+                        out.append(ev)
+        except OSError:
+            pass
+    return out
+
+def follow_events(since=0, session=None, path=EVENTS, deadline=None, poll=0.3):
+    """Yield events with seq > since as they are written; returns at deadline.
+    Survives rotation (the file is reopened when it shrinks or is replaced)."""
+    for ev in read_events(since, session, path):
+        since = max(since, int(ev.get("seq") or 0))
+        yield ev
+    f, ino, buf = None, None, ""
+    try:
+        while deadline is None or time.time() < deadline:
+            try:
+                st = os.stat(path)
+                if f is None or st.st_ino != ino or st.st_size < f.tell():
+                    if f:
+                        f.close()
+                    f, ino, buf = open(path, encoding="utf-8", errors="replace"), st.st_ino, ""
+            except OSError:
+                time.sleep(poll)
+                continue
+            chunk = f.read()
+            if not chunk:
+                time.sleep(poll)
+                continue
+            buf += chunk
+            *lines, buf = buf.split("\n")
+            for line in lines:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                n = int(ev.get("seq") or 0)
+                if n > since and (session is None or ev.get("session") == session):
+                    since = n
+                    yield ev
+    finally:
+        if f:
+            f.close()
+
+def read_snapshot(path=SNAP):
+    try:
+        with open(path, encoding="utf-8") as f:
+            snap = json.load(f)
+        return snap if isinstance(snap, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def write_json_atomic(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+def host_runs():
+    """session -> {"run", "exit"} from the pane options `cockpit run` sets, plus
+    the live session list; None when tmux can't be asked (keeps the last snapshot)."""
+    r = subprocess.run(["tmux", "-u", "list-panes", "-a", "-F", RUN_FMT], capture_output=True, env=UTF8_ENV)
+    if r.returncode != 0:
+        if b"no server running" in r.stderr or b"error connecting" in r.stderr:
+            return {}, set()
+        return None
+    runs, live = {}, set()
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        p = line.split("\t")
+        if len(p) != 3:
+            continue
+        s, run, ex = p
+        live.add(s)
+        cur = runs.setdefault(s, {})
+        if run:
+            cur["run"] = run
+        if ex != "":
+            cur["exit"] = ex
+    return runs, live
+
+def eventd(tick=EVENTD_TICK):
+    lock = open(EVENTD_LOCK, "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # one per host
+    me = os.path.abspath(__file__) if "__file__" in globals() else None
+    born = os.stat(me).st_mtime if me else None
+    log, agents = EventLog(), Agents()
+    snap = read_snapshot()
+    prev = snap.get("sessions") if isinstance(snap.get("sessions"), dict) else {}
+    while True:
+        got = host_runs()
+        if got is not None:
+            runs, live = got
+            try:
+                ag = agents.poll() if live else {}
+            except Exception:
+                ag = {}
+            cur = build_snapshot(ag, agents.reason, runs, live)
+            for ev in diff_snapshot(prev, cur):
+                log.append(ev)
+            prev = cur
+            write_json_atomic(SNAP, {"seq": log.seq, "at": round(time.time(), 3), "pid": os.getpid(), "sessions": cur})
+        try:
+            if me and os.stat(me).st_mtime != born:  # a newer cockpit rewrote us: restart into it
+                os.execv(sys.executable, [sys.executable, me, "eventd"])
+        except OSError:
+            pass
+        time.sleep(tick)
+
+def host_source():
+    if globals().get("S"):
+        return S
+    f = globals().get("__file__")
+    if f:
+        with open(f, encoding="utf-8") as fh:
+            return fh.read()
+    return None
+
+def ensure_eventd():
+    """Save this script as cockpit-host.py (+ a `cockpit` shim in ~/.local/bin
+    unless something else owns that name) and start eventd if it isn't running."""
+    src = host_source()
+    if src:
+        try:
+            with open(HOST_PY, encoding="utf-8") as f:
+                same = f.read() == src
+        except OSError:
+            same = False
+        if not same:
+            tmp = HOST_PY + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(src)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, HOST_PY)
+    try:
+        with open(SHIM, encoding="utf-8") as f:
+            ours = SHIM_MARK in f.read()
+    except OSError:
+        ours = not os.path.lexists(SHIM)
+    if ours:
+        os.makedirs(os.path.dirname(SHIM), exist_ok=True)
+        with open(SHIM, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\n' + SHIM_MARK + '\nexec python3 "$HOME/.cache/cmux-cockpit/cockpit-host.py" "$@"\n')
+        os.chmod(SHIM, 0o755)
+    with open(EVENTD_LOCK, "a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False  # running
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    if not os.path.exists(HOST_PY):
+        return False
+    with open(os.path.join(CACHE, "eventd.log"), "a") as err:
+        env = {k: v for k, v in os.environ.items() if k != "COCKPIT_SSH"}  # it outlives this ssh call
+        subprocess.Popen([sys.executable, HOST_PY, "eventd"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=err, start_new_session=True, close_fds=True, cwd=HOME, env=env)
+    return True
+
+def has_session(s):
+    return subprocess.run(["tmux", "has-session", "-t", "=" + s], capture_output=True).returncode == 0
+
+def wait_session(sess, until="any", timeout=None, new=False, snap_path=SNAP, path=EVENTS, exists=has_session):
+    """(exit status, final state dict). Unless new, the current state counts:
+    a session already waiting returns at once. Use new after sending input."""
+    snap = read_snapshot(snap_path)
+    since = int(snap.get("seq") or 0)
+    st = (snap.get("sessions") or {}).get(sess)
+    if not new and st:
+        r = wait_hit(st, until)
+        if r is not None:
+            return r, dict(st, session=sess)
+    if not st and not exists(sess):
+        return WAIT_GONE, {"session": sess, "state": "gone"}
+    deadline = time.time() + timeout if timeout else None
+    for ev in follow_events(since, sess, path, deadline):
+        cur = {"state": ev.get("to")}
+        for k in ("why", "code"):
+            if k in ev:
+                cur[k] = ev[k]
+        r = wait_hit(cur, until)
+        if r is not None:
+            return r, dict(cur, session=sess, seq=ev.get("seq"))
+    return WAIT_TIMEOUT, {"session": sess, "state": "timeout"}
+
+def run_script(argv):
+    """The pane's command: mark it a run, run argv, keep its exit code as a pane
+    option, then stay in a login shell so the session and scrollback remain."""
+    return ('tmux set -p -t "$TMUX_PANE" @cockpit_run 1; ' + " ".join(shlex.quote(a) for a in argv) +
+            '; rc=$?; tmux set -p -t "$TMUX_PANE" @cockpit_exit "$rc"; exec "${SHELL:-/bin/bash}" -l')
+
+def host_verb(verb, argv):
+    ap = argparse.ArgumentParser(prog="cockpit " + verb)
+    if verb == "run":
+        ap.add_argument("--name", help="tmux session name (default run-MMDD-HHMMSS)")
+        ap.add_argument("--cwd", default=HOME)
+        ap.add_argument("cmd", nargs=argparse.REMAINDER, help="command, after --")
+        a = ap.parse_args(argv)
+        cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+        if not cmd:
+            ap.error("give a command, e.g. cockpit run --name t1 -- make test")
+        name = a.name or datetime.datetime.now().strftime("run-%m%d-%H%M%S")
+        if not HOST_SESSION.match(name):
+            ap.error("bad session name: " + name)
+        if has_session(name):
+            print(json.dumps({"ok": False, "error": "session exists: " + name}))
+            return 1
+        ensure_eventd()
+        r = subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", os.path.expanduser(a.cwd),
+                            "-x", "200", "-y", "50", "bash", "-lc", run_script(cmd)], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(json.dumps({"ok": False, "error": r.stderr.strip()[:200]}))
+            return 1
+        print(json.dumps({"ok": True, "session": name, "seq": int(read_snapshot().get("seq") or 0)}))
+        return 0
+    if verb == "wait":
+        ap.add_argument("session")
+        ap.add_argument("--until", choices=list(WAIT_UNTIL), default="any",
+                        help="any: done or waiting (default); exit: only when the command ends")
+        ap.add_argument("--timeout", type=float, help="seconds; then exit 124")
+        ap.add_argument("--new", action="store_true", help="ignore the current state (use after `send`)")
+        a = ap.parse_args(argv)
+        ensure_eventd()
+        rc, st = wait_session(a.session, a.until, a.timeout, a.new)
+        print(json.dumps(st, ensure_ascii=False))
+        return rc
+    if verb == "events":
+        ap.add_argument("--since", type=int, default=0)
+        ap.add_argument("--session")
+        ap.add_argument("--follow", "-f", action="store_true")
+        a = ap.parse_args(argv)
+        ensure_eventd()
+        evs = follow_events(a.since, a.session) if a.follow else read_events(a.since, a.session)
+        for ev in evs:
+            print(json.dumps(ev, ensure_ascii=False), flush=True)
+        return 0
+    if verb == "capture":
+        ap.add_argument("session")
+        ap.add_argument("--lines", type=int, default=0, help="also this many scrollback lines")
+        a = ap.parse_args(argv)
+        cmd = ["tmux", "-u", "capture-pane", "-p", "-J", "-t", "=" + a.session + ":"]
+        if a.lines:
+            cmd += ["-S", str(-a.lines)]
+        r = subprocess.run(cmd, capture_output=True, env=UTF8_ENV)
+        sys.stdout.write(r.stdout.decode("utf-8", "replace"))
+        if r.returncode:
+            sys.stderr.write(r.stderr.decode("utf-8", "replace"))
+        return r.returncode
+    if verb == "send":
+        ap.add_argument("session")
+        ap.add_argument("text", nargs="?", default="")
+        ap.add_argument("--enter", action="store_true", help="press Enter after the text")
+        ap.add_argument("--key", action="append", default=[], help="tmux key name, e.g. Escape, C-c (repeatable)")
+        a = ap.parse_args(argv)
+        t = "=" + a.session + ":"
+        if not has_session(a.session):
+            sys.stderr.write("no tmux session " + a.session + "\n")
+            return 1
+        if a.text:
+            subprocess.run(["tmux", "send-keys", "-t", t, "-l", a.text])
+        for k in a.key:
+            subprocess.run(["tmux", "send-keys", "-t", t, k])
+        if a.enter:
+            if a.text:
+                time.sleep(0.3)  # Claude's input box drops an Enter sent with the text
+            subprocess.run(["tmux", "send-keys", "-t", t, "Enter"])
+        return 0
+    return 2
+# ------------------------------------------------------------ end events --
+
 mode = sys.argv[1]
-if mode == "tree":
+if mode in ("run", "wait", "events", "capture", "send", "ensure-eventd"):
+    if mode == "ensure-eventd":
+        print(json.dumps({"started": ensure_eventd()}))
+        rc = 0
+    else:
+        rc = host_verb(mode, sys.argv[2:])
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # os._exit: a normal exit trips over the stdin watcher thread mid-read
+    # (Fatal Python error at shutdown, exit 255) when called over ssh.
+    os._exit(rc)
+elif mode == "eventd":
+    eventd()
+elif mode == "tree":
     tree_loop(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
 elif mode == "hotask":  # hotask <tree script> <tls tmux session>: ask the tls agent to regroup the Hot view
     d = os.path.dirname(os.path.expanduser(sys.argv[2]))
@@ -4012,6 +4461,8 @@ elif mode == "stats":
 # ------------------------------------------------------------------ main --
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in HOST_VERBS:
+        sys.exit(cmd_host_verb(sys.argv[1], sys.argv[2:]))
     ap = argparse.ArgumentParser(prog="cmux-cockpit", description=__doc__.split("\n\n")[0])
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--host", default=DEFAULT_HOST)
