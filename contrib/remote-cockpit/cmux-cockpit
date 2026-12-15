@@ -1512,6 +1512,47 @@ def focus_leaf(host, tab, leaf):
         cmux_bg("focus-panel", "--panel", surface)
 
 
+def pane_is_zoomed(p):
+    """A zoomed pane's terminal is far bigger than its slot in the layout
+    (pane.list reports layout frames but live grid sizes)."""
+    f = p.get("pixel_frame") or {}
+    try:
+        w = float(p.get("columns", 0)) * float(p.get("cell_width_points", 0))
+        h = float(p.get("rows", 0)) * float(p.get("cell_height_points", 0))
+        return w > float(f.get("width", 0)) * 1.2 or h > float(f.get("height", 0)) * 1.2
+    except (TypeError, ValueError):
+        return False
+
+
+def cycle_panes(host, tab, step):
+    """Focus the next (step 1) or previous (-1) pane, wrapping; a zoomed
+    pane hands the zoom to it. Returns the new leaf, or None."""
+    st = load_state(host, tab)
+    order = leaves(st["tree"])
+    if len(order) < 2:
+        return None
+    rt = runtime_dir(host, tab)
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    res = cmux_rpc_json("pane.list", {"workspace_id": ws}) if ws else None
+    by_surface = {leaf_surface(rt, l): l for l in order}
+    current, zoomed = st.get("active"), False
+    for p in (res or {}).get("panes") or []:
+        leaf = next((by_surface[s] for s in p.get("surface_ids") or [] if s in by_surface), None)
+        if leaf and p.get("focused"):
+            current = leaf
+        zoomed = zoomed or pane_is_zoomed(p)
+    i = order.index(current) if current in order else -step
+    target = order[(i + step) % len(order)]
+    surface = leaf_surface(rt, target)
+    if zoomed and surface:
+        cmux_rpc("pane.zoom", {"surface_id": surface, "state": "on"})
+    st["active"] = target
+    touch_mru(st, target)
+    save_state(host, tab, st)
+    focus_leaf(host, tab, target)
+    return target
+
+
 def pane_frames(host, tab):
     """{leaf: (width, height)} in points, from cmux's live layout."""
     rt = runtime_dir(host, tab)
@@ -1913,7 +1954,7 @@ def slot_size_script(mark, rows, cols):
 class SlotSizeSync:
     """Push the pane size whenever it differs from the last one the host
     took; a failed push (tmux not attached yet) is retried after RETRY s."""
-    RETRY = 2.0
+    RETRY = 0.5
 
     def __init__(self, push):
         self.push, self.done, self.tried, self.at = push, None, None, -1e9
@@ -1927,13 +1968,30 @@ class SlotSizeSync:
             self.done = size
 
 
-def follow_pane_size(host, mark, proc):
+class ResizeWake:
+    """Set by SIGWINCH, so a zoom reaches the host now rather than at the next poll."""
+
+    def __init__(self):
+        self.ev = threading.Event()
+
+    def install(self):
+        signal.signal(signal.SIGWINCH, lambda *_: self.ev.set())
+        return self
+
+    def wait(self, timeout):
+        hit = self.ev.wait(timeout)
+        self.ev.clear()
+        return hit
+
+
+def follow_pane_size(host, mark, proc, wake=None):
     """While the slot's ssh runs: keep the host's tty at this pane's size.
     ssh alone is not enough: a long-lived ControlMaster stops relaying
-    window changes, and tmux then draws at a stale size."""
+    window changes, and tmux then draws at a stale size. A push that hangs
+    (a dying link) gives up after 4s so the next size is not held behind it."""
     def push(rows, cols):
         try:
-            return run_ssh(ssh_cmd(host) + [slot_size_script(mark, rows, cols)], timeout=15).returncode == 0
+            return run_ssh(ssh_cmd(host) + [slot_size_script(mark, rows, cols)], timeout=4).returncode == 0
         except (OSError, subprocess.TimeoutExpired, ValueError):
             return False
     sync = SlotSizeSync(push)
@@ -1943,7 +2001,10 @@ def follow_pane_size(host, mark, proc):
             sync.tick((ts.lines, ts.columns))
         except OSError:
             pass
-        time.sleep(0.5)
+        if wake:
+            wake.wait(0.5)
+        else:
+            time.sleep(0.5)
 
 
 def cmd_slot(a):
@@ -1962,6 +2023,7 @@ def cmd_slot(a):
     if surface:
         (rt / f"{leaf}.surface").write_text(surface)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)  # kicks target the ssh child, never us
+    wake = ResizeWake().install()
     backoff, force_create, titled = 2, False, None
     mark = f"s{os.getpid()}"  # finds this pane's tmux client on the host (follow_pane_size)
     while True:
@@ -1991,7 +2053,7 @@ def cmd_slot(a):
         started = time.time()
         proc = subprocess.Popen(ssh_cmd(host, tty_=True) + [remote], env=ssh_env())
         pidfile.write_text(str(proc.pid))
-        threading.Thread(target=follow_pane_size, args=(host, mark, proc), daemon=True).start()
+        threading.Thread(target=follow_pane_size, args=(host, mark, proc, wake), daemon=True).start()
         rc = proc.wait()
         try:
             pidfile.unlink()
@@ -2920,6 +2982,8 @@ def cmd_feeder(a):
             if surface and len(order) > 1:
                 cmux_rpc("pane.zoom", {"surface_id": surface, "state": "toggle"})
                 focus_leaf(host, tab, arg)
+        elif verb == "cycle" and arg in ("next", "prev"):  # shortcut: 1 -> 2 -> ... -> 1, zoom follows
+            cycle_panes(host, tab, 1 if arg == "next" else -1)
         elif verb == "close" and arg in order:
             surface = leaf_surface(rt, arg)
             if surface and len(order) > 1:
