@@ -1305,3 +1305,43 @@ class StreamSurvivesBadBytes(Base):
             self.assertEqual(got, [{"a": 1}, {"a": 1}])  # it reconnected after the bad byte
         finally:
             ck.ssh_cmd, ck.remote_python, ck.ssh_env = saved
+
+
+class TreeOfRows(Base):
+    """tmux-tree.py's build_tree row shape changes over time (46e727ecda added session_created);
+    the host must keep streaming with either shape instead of crashing the tree stream."""
+
+    def tree_of(self):
+        src = self.ck.REMOTE
+        i, j = src.index("def tree_of("), src.index("def tree_loop(")
+        ns = {}
+        exec(src[i:j], ns)
+        return ns["tree_of"]
+
+    ROWS = [["a", "1", "0", "100", "50"], ["b", "2", "1", "200", "60"]]
+
+    def test_new_five_field_build_tree(self):
+        class Mod:
+            @staticmethod
+            def build_tree(rows, groups):
+                return {"children": {}, "sessions": [{"name": n, "created": int(c)} for n, _w, _a, _t, c in rows]}
+        t = self.tree_of()(Mod, self.ROWS, [])
+        self.assertEqual([s["created"] for s in t["sessions"]], [50, 60])
+
+    def test_old_four_field_build_tree(self):
+        class Mod:
+            @staticmethod
+            def build_tree(rows, groups):
+                return {"children": {}, "sessions": [{"name": n} for n, _w, _a, _t in rows]}
+        t = self.tree_of()(Mod, self.ROWS, [])
+        self.assertEqual([s["name"] for s in t["sessions"]], ["a", "b"])
+
+    def test_broken_build_tree_falls_back_to_a_flat_list(self):
+        class Mod:
+            @staticmethod
+            def build_tree(rows, groups):
+                raise KeyError("boom")
+        t = self.tree_of()(Mod, self.ROWS, [])
+        self.assertEqual([s["name"] for s in t["sessions"]], ["a", "b"])
+        self.assertEqual(t["sessions"][1], {"name": "b", "windows": 2, "attached": True, "activity": 200})
+        self.assertEqual(self.tree_of()(None, self.ROWS, [])["sessions"][0]["name"], "a")
