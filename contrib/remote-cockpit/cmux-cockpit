@@ -3259,7 +3259,7 @@ if len(sys.argv) < 2:
 # (COCKPIT_SSH=1), but not when an agent on the host runs them with no stdin.
 if sys.argv[1] in ("tree", "stats") or (os.environ.get("COCKPIT_SSH") and sys.argv[1] != "eventd"):
     threading.Thread(target=_watch_stdin, daemon=True).start()
-FMT = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}"
+FMT = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{session_created}"
 
 def emit(obj):
     try:
@@ -3589,6 +3589,21 @@ def load_docs():
                     "opens90": int(r["opens_90d"] or 0) if "opens_90d" in r.keys() else 0})
     return out
 
+def tree_of(mod, rows, groups):
+    """Folder tree for list-sessions rows (name, windows, attached, activity, created).
+    tmux-tree.py's build_tree takes those 5 fields since 46e727ecda and 4 before it; try
+    both, and if it still fails (a later change) send a flat list rather than kill the stream."""
+    if mod:
+        for shape in (rows, [r[:4] for r in rows]):
+            try:
+                return mod.build_tree(shape, groups)
+            except (ValueError, TypeError):
+                continue
+            except Exception:
+                break
+    return {"children": {}, "sessions": [
+        {"name": r[0], "windows": int(r[1]), "attached": int(r[2]) > 0, "activity": int(r[3])} for r in rows]}
+
 def tree_loop(script, find_sess=None):
     try:
         ensure_eventd()  # the cockpit coming up keeps the host's event daemon alive
@@ -3626,12 +3641,8 @@ def tree_loop(script, find_sess=None):
         except OSError:
             pass
         r = subprocess.run(["tmux", "list-sessions", "-F", FMT], capture_output=True, text=True)
-        rows = [l.split("\t") for l in r.stdout.splitlines() if l.count("\t") == 3] if r.returncode == 0 else []
-        if mod:
-            tree = mod.build_tree(rows, groups)
-        else:
-            tree = {"children": {}, "sessions": [
-                {"name": n, "windows": int(w), "attached": int(a) > 0, "activity": int(t)} for n, w, a, t in rows]}
+        rows = [l.split("\t") for l in r.stdout.splitlines() if l.count("\t") == 4] if r.returncode == 0 else []
+        tree = tree_of(mod, rows, groups)
         try:
             ag = agents.poll()
         except Exception:
@@ -3655,7 +3666,7 @@ def tree_loop(script, find_sess=None):
         recent = [row for row in rows if opened.get(row[0], 0) >= time.time() - HOT_SECONDS]
         hot = None
         if mod:
-            hot = mod.build_tree(recent, hot_groups)
+            hot = tree_of(mod, recent, hot_groups)
             for k in [k for k, v in hot["children"].items() if not mod_count(v)]:
                 del hot["children"][k]  # folders whose sessions all cooled down
         find = None
