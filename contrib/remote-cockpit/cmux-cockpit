@@ -1535,14 +1535,22 @@ def cycle_panes(host, tab, step):
     ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
     res = cmux_rpc_json("pane.list", {"workspace_id": ws}) if ws else None
     by_surface = {leaf_surface(rt, l): l for l in order}
-    current, zoomed = st.get("active"), False
+    # One stop per visible pane (the tab it shows), in cmux's pane order; a
+    # pane holding two sessions as tabs must not make a step land on itself.
+    stops, current, zoomed = [], None, False
     for p in (res or {}).get("panes") or []:
-        leaf = next((by_surface[s] for s in p.get("surface_ids") or [] if s in by_surface), None)
-        if leaf and p.get("focused"):
+        sel = p.get("selected_surface_id")
+        leaf = by_surface.get(sel) or next((by_surface[s] for s in p.get("surface_ids") or [] if s in by_surface), None)
+        if not leaf:
+            continue
+        stops.append(leaf)
+        if p.get("focused"):
             current = leaf
         zoomed = zoomed or pane_is_zoomed(p)
-    i = order.index(current) if current in order else -step
-    target = order[(i + step) % len(order)]
+    if len(stops) < 2:  # no live layout: step through the cockpit's own order
+        stops, current = order, st.get("active")
+    i = stops.index(current) if current in stops else -step
+    target = stops[(i + step) % len(stops)]
     surface = leaf_surface(rt, target)
     if zoomed and surface:
         cmux_rpc("pane.zoom", {"surface_id": surface, "state": "on"})
