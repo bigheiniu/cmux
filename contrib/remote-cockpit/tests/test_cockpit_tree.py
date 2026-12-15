@@ -613,7 +613,7 @@ class SlotSize(Base):
         sync = self.ck.SlotSizeSync(lambda rows, cols: pushed.append((rows, cols)) or results.pop(0))
         sync.tick((40, 120), now=0)
         self.assertEqual(pushed, [(40, 120)])       # failed: try again later
-        sync.tick((40, 120), now=0.5)
+        sync.tick((40, 120), now=0.2)
         self.assertEqual(len(pushed), 1)             # not before the retry delay
         sync.tick((40, 120), now=3)
         self.assertEqual(len(pushed), 2)             # retried, succeeded
@@ -1345,3 +1345,68 @@ class TreeOfRows(Base):
         self.assertEqual([s["name"] for s in t["sessions"]], ["a", "b"])
         self.assertEqual(t["sessions"][1], {"name": "b", "windows": 2, "attached": True, "activity": 200})
         self.assertEqual(self.tree_of()(None, self.ROWS, [])["sessions"][0]["name"], "a")
+
+
+class CyclePanes(Base):
+    """A shortcut steps the focus 1 -> 2 -> ... -> 1; a zoomed (full-window)
+    pane hands its zoom to the next one instead of dropping back to the grid."""
+
+    def panes(self, st, focused, zoomed=None):
+        out = []
+        for l in self.ck.leaves(st["tree"]):
+            big = l == zoomed
+            out.append({"id": f"P-{l}", "focused": l == focused, "surface_ids": [f"S-{l}"],
+                        "pixel_frame": {"width": 400, "height": 300},
+                        "cell_width_points": 10, "cell_height_points": 20,
+                        "columns": 120 if big else 40, "rows": 40 if big else 15})
+        return out
+
+    def run_cycle(self, step, focused, zoomed=None):
+        self.write_state({"layout": "grid", "slots": ["a", "b", "c", "d"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        order = self.ck.leaves(st["tree"])
+        panes = self.panes(st, order[focused], zoomed and order[zoomed])
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: {"panes": panes} if m == "pane.list" else None
+        calls, focused_on = [], []
+        self.ck.cmux_rpc = lambda m, p, timeout=5: calls.append((m, p)) or True
+        self.ck.focus_leaf = lambda h, t, leaf: focused_on.append(leaf)
+        got = self.ck.cycle_panes("h", "t", step)
+        return order, got, calls, focused_on
+
+    def test_next_wraps_from_the_last_pane_to_the_first(self):
+        order, got, calls, focused_on = self.run_cycle(1, 3)
+        self.assertEqual(got, order[0])
+        self.assertEqual(focused_on, [order[0]])
+        self.assertEqual(calls, [])  # not zoomed: only the focus moves
+        self.assertEqual(self.ck.load_state("h", "t")["active"], order[0])
+
+    def test_prev_steps_back(self):
+        order, got, _, _ = self.run_cycle(-1, 0)
+        self.assertEqual(got, order[3])
+
+    def test_zoom_moves_with_the_focus(self):
+        order, got, calls, _ = self.run_cycle(1, 1, zoomed=1)
+        self.assertEqual(got, order[2])
+        self.assertEqual(calls, [("pane.zoom", {"surface_id": f"S-{order[2]}", "state": "on"})])
+
+
+class ResizeWakesAtOnce(Base):
+    """A pane resize (zoom) must reach the host now, not at the next poll."""
+
+    def test_sigwinch_wakes_the_size_follower(self):
+        import signal
+        wake = self.ck.ResizeWake()
+        old = signal.getsignal(signal.SIGWINCH)
+        try:
+            wake.install()
+            t = time.time()
+            os.kill(os.getpid(), signal.SIGWINCH)
+            self.assertTrue(wake.wait(5))
+            self.assertLess(time.time() - t, 1)
+            self.assertFalse(wake.wait(0.05))  # consumed
+        finally:
+            signal.signal(signal.SIGWINCH, old)
+
+    def test_a_failed_push_is_retried_quickly(self):
+        self.assertLessEqual(self.ck.SlotSizeSync.RETRY, 0.5)
