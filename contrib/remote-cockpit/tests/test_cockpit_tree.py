@@ -1410,3 +1410,22 @@ class ResizeWakesAtOnce(Base):
 
     def test_a_failed_push_is_retried_quickly(self):
         self.assertLessEqual(self.ck.SlotSizeSync.RETRY, 0.5)
+
+
+class CyclePanesWithTabs(CyclePanes):
+    """Two sessions as tabs in one pane: cycling steps between panes (the tab
+    each shows), never onto the hidden tab of the pane you are already in."""
+
+    def test_tabs_in_one_pane_count_once(self):
+        self.write_state({"layout": "grid", "slots": ["a", "b", "c", "d"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        a, b, c, d = self.ck.leaves(st["tree"])
+        panes = [{"id": "P1", "focused": False, "surface_ids": [f"S-{a}"], "selected_surface_id": f"S-{a}"},
+                 {"id": "P2", "focused": True, "surface_ids": [f"S-{b}", f"S-{c}"], "selected_surface_id": f"S-{c}"},
+                 {"id": "P3", "focused": False, "surface_ids": [f"S-{d}"], "selected_surface_id": f"S-{d}"}]
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: {"panes": panes} if m == "pane.list" else None
+        self.ck.cmux_rpc = lambda m, p, timeout=5: True
+        self.ck.focus_leaf = lambda h, t, leaf: None
+        self.assertEqual(self.ck.cycle_panes("h", "t", 1), d)
+        self.assertEqual(self.ck.cycle_panes("h", "t", -1), a)
