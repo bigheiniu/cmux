@@ -312,9 +312,10 @@ def ssh_cmd(host, *, tty_=False):
     return [
         "ssh", "-tt" if tty_ else "-T",
         *mux,
-        # Notice a dead link in ~15s instead of the user's 11-minute default.
-        "-o", "ServerAliveInterval=5",
-        "-o", "ServerAliveCountMax=3",
+        # Notice a dead link in ~6-9s instead of the user's 11-minute default
+        # (the master takes these too). Two probes: one lost reply is not a drop.
+        "-o", "ServerAliveInterval=3",
+        "-o", "ServerAliveCountMax=2",
         "-o", "ConnectTimeout=25",
         "-o", "LogLevel=ERROR",
         host,
@@ -838,8 +839,30 @@ class Stream:
             time.sleep(backoff)
             backoff = min(backoff * 2, 30)
 
-    def online(self, stale=20):
-        return time.time() - self.last_ok < stale
+    def online(self, stale=None):
+        return time.time() - self.last_ok < (LINK_STALL if stale is None else stale)
+
+
+LINK_STALL = 8  # s without a host message (one comes every ~3s) before the link counts as down
+
+
+class LinkWatch:
+    """Pane tab titles while the link is down: each says it is reconnecting,
+    and gets its session name back once the host answers again. Returns
+    {surface: title} to apply on a change, else None; quiet until the link
+    has been up once, so starting up does not flash every tab."""
+
+    def __init__(self):
+        self.up = None
+
+    def tick(self, online, names):
+        if online:
+            was, self.up = self.up, True
+            return {s: n or "empty" for s, n in names.items()} if was is False else None
+        if self.up:
+            self.up = False
+            return {s: f"\u27f3 reconnecting \u00b7 {n or 'empty'}" for s, n in names.items()}
+        return None
 
 
 # --------------------------------------------------------------- cmux -----
@@ -2861,6 +2884,7 @@ def cmd_feeder(a):
 
     threading.Thread(target=listen, daemon=True).start()
     link = {"ms": None, "at": 0.0}
+    link_watch = LinkWatch()
 
     def ping():  # round trip over the shared ControlMaster, every 30s
         while True:
@@ -3205,6 +3229,10 @@ def cmd_feeder(a):
                     if got else f"Nothing matches \u201c{find_state['query']}\u201d"))
             elif time.time() - find_state["sent"] > FIND_TIMEOUT:
                 find_state.update(running=False, text=f"No answer yet; see tmux session {FIND_SESSION}")
+        retitle = link_watch.tick(tree.online(), {leaf_surface(rt, l): st["sessions"].get(l, "")
+                                                  for l in leaves(st["tree"]) if leaf_surface(rt, l)})
+        for surface, title in (retitle or {}).items():
+            cmux_bg("rename-tab", "--surface", surface, title)
         feed = {
             "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
             "error": "" if tree.online() else tree.error,
