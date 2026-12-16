@@ -1445,6 +1445,7 @@ class LinkDrops(Base):
     def test_tabs_flag_a_stall_and_recover(self):
         w = self.ck.LinkWatch()
         names = {"S1": "alpha", "S2": ""}
+        self.assertEqual(w.tick(True, names), {"S1": "alpha", "S2": "empty"})  # a restarted feeder clears leftovers
         self.assertIsNone(w.tick(True, names))                # healthy: leave titles to the panes
         down = w.tick(False, names)
         self.assertEqual(set(down), {"S1", "S2"})
@@ -1456,3 +1457,16 @@ class LinkDrops(Base):
     def test_the_stream_counts_as_stalled_after_a_few_missed_beats(self):
         self.assertLessEqual(self.ck.LINK_STALL, 10)
         self.assertGreater(self.ck.LINK_STALL, 6)             # the host sends every ~3s
+
+
+class LinkFlapKeepsOrder(Base):
+    """A link that drops and comes back within a second (Mac wake) must end
+    with the session names: the titles are applied in order, not raced on
+    background threads where 'reconnecting' could land last."""
+
+    def test_titles_apply_in_order(self):
+        calls = []
+        self.ck.cmux = lambda *a, **k: calls.append(a) or None
+        self.ck.cmux_bg = lambda *a: self.fail("titles must not go through background threads")
+        self.ck.apply_titles({"S1": "x", "S2": "y"})
+        self.assertEqual(calls, [("rename-tab", "--surface", "S1", "x"), ("rename-tab", "--surface", "S2", "y")])
