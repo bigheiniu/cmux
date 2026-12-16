@@ -1429,3 +1429,30 @@ class CyclePanesWithTabs(CyclePanes):
         self.ck.focus_leaf = lambda h, t, leaf: None
         self.assertEqual(self.ck.cycle_panes("h", "t", 1), d)
         self.assertEqual(self.ck.cycle_panes("h", "t", -1), a)
+
+
+class LinkDrops(Base):
+    """A dropped link must show within seconds: ssh gives up on a silent
+    master in ~6-9s, and every pane's tab says it is reconnecting the moment
+    the host stream (one message every ~3s) goes quiet."""
+
+    def test_ssh_notices_a_dead_link_within_ten_seconds(self):
+        argv = self.ck.ssh_cmd("h")
+        opts = dict(argv[i + 1].split("=", 1) for i, a in enumerate(argv) if a == "-o")
+        self.assertLessEqual(int(opts["ServerAliveInterval"]) * int(opts["ServerAliveCountMax"]), 9)
+        self.assertGreaterEqual(int(opts["ServerAliveCountMax"]), 2)  # one lost probe is not a drop
+
+    def test_tabs_flag_a_stall_and_recover(self):
+        w = self.ck.LinkWatch()
+        names = {"S1": "alpha", "S2": ""}
+        self.assertIsNone(w.tick(True, names))                # healthy: leave titles to the panes
+        down = w.tick(False, names)
+        self.assertEqual(set(down), {"S1", "S2"})
+        self.assertIn("reconnecting", down["S1"])
+        self.assertIn("alpha", down["S1"])
+        self.assertIsNone(w.tick(False, names))               # once per drop
+        self.assertEqual(w.tick(True, names), {"S1": "alpha", "S2": "empty"})
+
+    def test_the_stream_counts_as_stalled_after_a_few_missed_beats(self):
+        self.assertLessEqual(self.ck.LINK_STALL, 10)
+        self.assertGreater(self.ck.LINK_STALL, 6)             # the host sends every ~3s
