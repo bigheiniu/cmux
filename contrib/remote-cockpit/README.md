@@ -66,7 +66,7 @@ too, with a `sidebarEmit` action in the global cmux.json:
 
 **Cycling panes**: the `cycle:next` / `cycle:prev` feed values focus the next or previous
 pane (wrapping), and a zoomed pane hands its zoom to that one, e.g. bound as
-`"cockpit.nextPane": { "type": "sidebarEmit", "feed": "cockpit", "value": "cycle:next", "shortcut": "ctrl+opt+tab" }`
+`"cockpit.nextPane": { "type": "sidebarEmit", "feed": "cockpit", "value": "cycle:next", "shortcut": "opt+tab" }`
 (`ctrl+tab` is taken by cmux's next tab).
 
 Opt-in: `COCKPIT_NOTIFY=1` (macOS reminders), `COCKPIT_NEEDS_YOU=1` (the pinned ★ Needs you
