@@ -2047,15 +2047,41 @@ def follow_pane_size(host, mark, proc, wake=None):
             time.sleep(0.5)
 
 
-def report_slot_tty(surface, tty_path):
+def report_slot_tty(surface, tty_path, ws=None):
     """Tell cmux this surface's TTY, as shell integration does for a shell. A
     slot runs no shell, and without it cmux pastes an image as its Mac-local
     path instead of uploading it to the host the slot's ssh reaches."""
-    ws = os.environ.get("CMUX_WORKSPACE_ID") or ""
+    ws = ws or os.environ.get("CMUX_WORKSPACE_ID") or ""
     name = os.path.basename(tty_path or "")
     if not (ws and surface and name):
         return False
     return bool(cmux_rpc("surface.report_tty", {"workspace_id": ws, "surface_id": surface, "tty_name": name}))
+
+
+def process_tty(pid):
+    """The controlling TTY name of `pid` ("ttys010"), or None."""
+    try:
+        out = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out if out and out not in ("?", "??") else None
+
+
+def report_slot_ttys(host, tab, seen):
+    """Report each live slot's TTY once (feeder side): covers slots started
+    before they reported their own, and surfaces cmux relaunched."""
+    rt = runtime_dir(host, tab)
+    ws = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    for leaf in leaves(load_state(host, tab)["tree"]):
+        loop, surface = rt / f"{leaf}.loop", leaf_surface(rt, leaf)
+        if not (ws and surface and pid_alive(loop)):
+            continue
+        try:
+            tty = process_tty(int(loop.read_text()))
+        except (OSError, ValueError):
+            continue
+        if tty and seen.get(surface) != tty and report_slot_tty(surface, tty, ws):
+            seen[surface] = tty
 
 
 def cmd_slot(a):
@@ -2909,6 +2935,7 @@ def cmd_feeder(a):
     threading.Thread(target=listen, daemon=True).start()
     link = {"ms": None, "at": 0.0}
     link_watch = LinkWatch()
+    tty_seen = {}  # surface -> TTY reported to cmux (image paste uploads)
 
     def ping():  # round trip over the shared ControlMaster, every 30s
         while True:
@@ -3196,6 +3223,7 @@ def cmd_feeder(a):
                 spawn_rebuild(host, tab)
         if time.time() - last_reconcile > 15:  # closes/focus arrive as events; this catches divider drags
             last_reconcile = time.time()
+            report_slot_ttys(host, tab, tty_seen)
             try:
                 reconcile(host, tab)
             except Exception as e:  # never let a cmux hiccup kill the feeder
