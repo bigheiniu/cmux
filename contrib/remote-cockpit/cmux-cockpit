@@ -2047,6 +2047,17 @@ def follow_pane_size(host, mark, proc, wake=None):
             time.sleep(0.5)
 
 
+def report_slot_tty(surface, tty_path):
+    """Tell cmux this surface's TTY, as shell integration does for a shell. A
+    slot runs no shell, and without it cmux pastes an image as its Mac-local
+    path instead of uploading it to the host the slot's ssh reaches."""
+    ws = os.environ.get("CMUX_WORKSPACE_ID") or ""
+    name = os.path.basename(tty_path or "")
+    if not (ws and surface and name):
+        return False
+    return bool(cmux_rpc("surface.report_tty", {"workspace_id": ws, "surface_id": surface, "tty_name": name}))
+
+
 def cmd_slot(a):
     host, tab, leaf = a.host, a.tab, a.index
     if leaf.isdigit():  # a pane from before free layout: slot N = the Nth pane
@@ -2080,6 +2091,10 @@ def cmd_slot(a):
                     "or drag one onto this pane (edges split it)."])
             wait_for(host, tab, leaf, 0, name)
             continue
+        try:
+            report_slot_tty(surface, os.ttyname(sys.stdin.fileno()))
+        except OSError:
+            pass
         remote = slot_remote_command(name, force_create, mark)
         force_create = False
         # A loading card, not a command line: tmux paints over it once attached.
