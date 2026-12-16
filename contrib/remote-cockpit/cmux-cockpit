@@ -846,11 +846,20 @@ class Stream:
 LINK_STALL = 8  # s without a host message (one comes every ~3s) before the link counts as down
 
 
+def apply_titles(titles):
+    """Rename tabs in order, on this thread: a drop and recovery a moment apart
+    must not race, or 'reconnecting' can land after the name and stick."""
+    for surface, title in titles.items():
+        cmux("rename-tab", "--surface", surface, title, timeout=5)
+
+
 class LinkWatch:
     """Pane tab titles while the link is down: each says it is reconnecting,
     and gets its session name back once the host answers again. Returns
-    {surface: title} to apply on a change, else None; quiet until the link
-    has been up once, so starting up does not flash every tab."""
+    {surface: title} to apply on a change, else None. Quiet until the link
+    has been up once, so starting up does not flash every tab; the first
+    healthy tick restores the names, clearing titles a feeder that died
+    while the link was down left behind."""
 
     def __init__(self):
         self.up = None
@@ -858,7 +867,7 @@ class LinkWatch:
     def tick(self, online, names):
         if online:
             was, self.up = self.up, True
-            return {s: n or "empty" for s, n in names.items()} if was is False else None
+            return {s: n or "empty" for s, n in names.items()} if was is not True else None
         if self.up:
             self.up = False
             return {s: f"\u27f3 reconnecting \u00b7 {n or 'empty'}" for s, n in names.items()}
@@ -3231,8 +3240,8 @@ def cmd_feeder(a):
                 find_state.update(running=False, text=f"No answer yet; see tmux session {FIND_SESSION}")
         retitle = link_watch.tick(tree.online(), {leaf_surface(rt, l): st["sessions"].get(l, "")
                                                   for l in leaves(st["tree"]) if leaf_surface(rt, l)})
-        for surface, title in (retitle or {}).items():
-            cmux_bg("rename-tab", "--surface", surface, title)
+        if retitle:
+            apply_titles(retitle)
         feed = {
             "host": host, "tab": tab, "online": tree.online(), "n": (tree_data or {}).get("n", 0),
             "error": "" if tree.online() else tree.error,
