@@ -1498,3 +1498,25 @@ class SlotReportsItsTTY(Base):
             self.assertFalse(self.ck.report_slot_tty("SURF-1", None))
         finally:
             del os.environ["CMUX_WORKSPACE_ID"]
+
+
+class FeederReportsSlotTTYs(Base):
+    """The feeder re-reports every live slot's TTY: a slot started before it
+    reported its own, or one cmux forgot after a relaunch, still uploads."""
+
+    def test_reports_each_live_slot_once(self):
+        self.write_state({"layout": "cols", "slots": ["a", "b"]})
+        st = self.ck.load_state("h", "t")
+        self.surfaces(st)
+        l1, l2 = self.ck.leaves(st["tree"])
+        (self.rt / f"{l1}.loop").write_text("111")
+        (self.rt / f"{l2}.loop").write_text("222")
+        self.ck.pid_alive = lambda p: True
+        self.ck.process_tty = lambda pid: {111: "ttys001", 222: "ttys002"}.get(pid)
+        calls = []
+        self.ck.cmux_rpc = lambda m, p, timeout=5: calls.append(p) or True
+        seen = {}
+        self.ck.report_slot_ttys("h", "t", seen)
+        self.ck.report_slot_ttys("h", "t", seen)
+        self.assertEqual(sorted((c["surface_id"], c["tty_name"], c["workspace_id"]) for c in calls),
+                         [(f"S-{l1}", "ttys001", "WS"), (f"S-{l2}", "ttys002", "WS")])
