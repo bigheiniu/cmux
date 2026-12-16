@@ -1470,3 +1470,31 @@ class LinkFlapKeepsOrder(Base):
         self.ck.cmux_bg = lambda *a: self.fail("titles must not go through background threads")
         self.ck.apply_titles({"S1": "x", "S2": "y"})
         self.assertEqual(calls, [("rename-tab", "--surface", "S1", "x"), ("rename-tab", "--surface", "S2", "y")])
+
+
+class SlotReportsItsTTY(Base):
+    """cmux uploads a pasted image to the host only for a surface whose TTY it
+    knows (shell integration reports it; a slot runs no shell), else it pastes
+    the Mac-local path, which Claude on the host can't read."""
+
+    def test_slot_reports_tty_for_its_surface(self):
+        calls = []
+        self.ck.cmux_rpc = lambda m, p, timeout=5: calls.append((m, p)) or True
+        os.environ["CMUX_WORKSPACE_ID"] = "WS-1"
+        try:
+            self.assertTrue(self.ck.report_slot_tty("SURF-1", "/dev/ttys010"))
+        finally:
+            del os.environ["CMUX_WORKSPACE_ID"]
+        self.assertEqual(calls, [("surface.report_tty",
+                                  {"workspace_id": "WS-1", "surface_id": "SURF-1", "tty_name": "ttys010"})])
+
+    def test_no_report_without_ids(self):
+        self.ck.cmux_rpc = lambda m, p, timeout=5: self.fail("nothing to report")
+        os.environ.pop("CMUX_WORKSPACE_ID", None)
+        self.assertFalse(self.ck.report_slot_tty("SURF-1", "/dev/ttys010"))
+        os.environ["CMUX_WORKSPACE_ID"] = "WS-1"
+        try:
+            self.assertFalse(self.ck.report_slot_tty("", "/dev/ttys010"))
+            self.assertFalse(self.ck.report_slot_tty("SURF-1", None))
+        finally:
+            del os.environ["CMUX_WORKSPACE_ID"]
