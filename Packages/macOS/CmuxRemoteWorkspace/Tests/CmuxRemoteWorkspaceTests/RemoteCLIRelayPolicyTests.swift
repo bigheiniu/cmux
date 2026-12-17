@@ -252,6 +252,23 @@ struct RemoteCLIRelayPolicyTests {
         }
     }
 
+    @Test("palette item methods never reach the Mac from a remote relay", arguments: [
+        #"{"id":"p3","method":"palette.set_items","params":{"key":"x","items":[{"title":"t","value":"v"}]}}"#,
+        #"{"id":"p4","method":"palette.clear_items","params":{}}"#,
+    ])
+    func deniesPaletteItemMethods(_ commandLine: String) throws {
+        let method = commandLine.contains("palette.set_items") ? "palette.set_items" : "palette.clear_items"
+        try withServer { port, unixServer in
+            let exchange = try runPolicyRelayExchange(
+                port: port,
+                relayID: relayID,
+                tokenHex: tokenHex,
+                commandLine: commandLine
+            )
+            expectDenial(exchange, unixServer, method)
+        }
+    }
+
     @Test("surface.send_text with a malformed surface selector is denied")
     func deniesUnmappedSurfaceSendText() throws {
         let alias = (remote: UUID(), local: UUID())

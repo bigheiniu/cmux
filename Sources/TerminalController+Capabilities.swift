@@ -36,6 +36,8 @@ extension TerminalController {
             "system.identify",
             "system.tree",
             "sidebar.custom.open",
+            "palette.set_items",
+            "palette.clear_items",
             "sidebar.feed.set",
             "workspace.set_default_terminal_command",
             "sidebar.feed.clear",

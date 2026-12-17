@@ -675463,6 +675463,124 @@
           }
         }
       }
+    },
+    "socket.palette.items.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items needs items: an array of objects with a title and a string value."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يتطلب palette.set_items الحقل items: مصفوفة من الكائنات تحتوي على عنوان وقيمة نصية."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items benötigt items: ein Array von Objekten mit einem Titel und einem Zeichenkettenwert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items necesita items: un array de objetos con un título y un valor de texto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items attend items : un tableau d’objets avec un titre et une valeur de type chaîne."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items には items が必要です: タイトルと文字列の値を持つオブジェクトの配列です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items에는 items가 필요합니다: 제목과 문자열 값을 가진 객체 배열입니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items 需要 items：包含标题和字符串值的对象数组。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "palette.set_items 需要 items：包含標題與字串值的物件陣列。"
+          }
+        }
+      }
+    },
+    "socket.palette.items.tooManyGroups": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many palette item groups; clear some first."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عدد مجموعات عناصر لوحة الأوامر كبير جدًا؛ امسح بعضها أولًا."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu viele Gruppen von Palettenelementen; entferne zuerst einige."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demasiados grupos de elementos de la paleta; borra algunos primero."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trop de groupes d’éléments de palette ; supprimez-en d’abord quelques-uns."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パレット項目のグループが多すぎます。先にいくつか削除してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "팔레트 항목 그룹이 너무 많습니다. 먼저 일부를 지우세요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令面板项目分组过多；请先清除一些。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令面板項目群組過多；請先清除一些。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

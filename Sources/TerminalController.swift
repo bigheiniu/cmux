@@ -2176,6 +2176,10 @@ class TerminalController {
             return v2Result(id: request.id, v2SidebarFeedEmit(params: request.params))
         case "sidebar.statusbar.set":
             return v2Result(id: request.id, v2SidebarStatusBarSet(params: request.params))
+        case "palette.set_items":
+            return v2Result(id: request.id, v2PaletteSetItems(params: request.params))
+        case "palette.clear_items":
+            return v2Result(id: request.id, v2PaletteClearItems(params: request.params))
         case "workspace.set_default_terminal_command":
             return v2Result(id: request.id, v2WorkspaceSetDefaultTerminalCommand(params: request.params))
 #if DEBUG

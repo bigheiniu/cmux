@@ -1,0 +1,56 @@
+import Foundation
+
+/// `palette.set_items` / `palette.clear_items`: runtime rows an external tool
+/// adds to the command palette's search (see ``CommandPaletteExternalItemStore``).
+/// Choosing a row publishes `sidebar.feed.action {key, value}` on `cmux events`.
+extension TerminalController {
+    nonisolated func v2PaletteSetItems(params: [String: Any]) -> V2CallResult {
+        guard let key = params["key"] as? String, CustomSidebarFeedStore.isValidKey(key) else {
+            return v2PaletteInvalidKey()
+        }
+        guard let group = CommandPaletteExternalItemStore.group(
+            key: key,
+            label: params["label"] as? String,
+            items: params["items"]
+        ) else {
+            return .err(
+                code: "invalid_params",
+                message: String(
+                    localized: "socket.palette.items.invalid",
+                    defaultValue: "palette.set_items needs items: an array of objects with a title and a string value."
+                ),
+                data: ["max_items": CommandPaletteExternalItemStore.maxItemsPerGroup]
+            )
+        }
+        guard CommandPaletteExternalItemStore.shared.set(group) else {
+            return .err(
+                code: "limit_exceeded",
+                message: String(
+                    localized: "socket.palette.items.tooManyGroups",
+                    defaultValue: "Too many palette item groups; clear some first."
+                ),
+                data: ["max_groups": CommandPaletteExternalItemStore.maxGroups]
+            )
+        }
+        return .ok(["key": key, "count": group.items.count])
+    }
+
+    nonisolated func v2PaletteClearItems(params: [String: Any]) -> V2CallResult {
+        let key = params["key"] as? String
+        if let key, !CustomSidebarFeedStore.isValidKey(key) {
+            return v2PaletteInvalidKey()
+        }
+        return .ok(["cleared": CommandPaletteExternalItemStore.shared.remove(key)])
+    }
+
+    private nonisolated func v2PaletteInvalidKey() -> V2CallResult {
+        .err(
+            code: "invalid_params",
+            message: String(
+                localized: "socket.sidebar.feed.invalidKey",
+                defaultValue: "Feed key must be 1-128 letters, digits, '.', '-' or '_'."
+            ),
+            data: nil
+        )
+    }
+}

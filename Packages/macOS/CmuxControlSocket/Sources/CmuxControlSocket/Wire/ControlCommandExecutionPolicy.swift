@@ -256,6 +256,9 @@ public enum ControlCommandExecutionPolicy: Sendable, Equatable {
         "sidebar.feed.clear",
         "sidebar.feed.emit",
         "sidebar.statusbar.set",
+        // Palette rows: a lock-guarded store plus an async main-queue notification.
+        "palette.set_items",
+        "palette.clear_items",
         // One v2MainSync hop to set a workspace property.
         "workspace.set_default_terminal_command",
         // Window screenshot capture waits for ScreenCaptureKit's async
