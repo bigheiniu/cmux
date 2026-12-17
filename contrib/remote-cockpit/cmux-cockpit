@@ -1206,7 +1206,9 @@ def feed_action(ev, workspace=None):
             return None
         drag.update(surface_id=payload.get("surface_id"), zone=payload.get("zone"))
         return "drop:" + json.dumps(drag)
-    if name == "sidebar.feed.action" and payload.get("key") == FEED_KEY and isinstance(payload.get("value"), str):
+    # DOCS_FEED_KEY: a pick from the palette's Docs group (palette_groups).
+    if name == "sidebar.feed.action" and payload.get("key") in (FEED_KEY, DOCS_FEED_KEY) \
+            and isinstance(payload.get("value"), str):
         return payload["value"]
     return None
 
@@ -1281,6 +1283,54 @@ def tree_session_names(tree):
                 out.add(s["name"])
         stack.extend((node.get("children") or {}).values())
     return out
+
+
+def palette_groups(host, tree, docs):
+    """cmux command palette groups (palette.set_items): every session on the
+    host (subtitle = its folder) and every openable Doc. Picking one sends the
+    same feed value as clicking it in the sidebar."""
+    sessions, stack = [], [((), tree or {})]
+    while stack:
+        path, node = stack.pop()
+        for s in node.get("sessions") or []:
+            if isinstance(s, dict) and isinstance(s.get("name"), str) and s["name"]:
+                sessions.append({"id": s["name"], "title": s["name"], "subtitle": "/".join(path),
+                                 "keywords": list(path), "value": "put:" + s["name"]})
+        for name, child in sorted((node.get("children") or {}).items()):
+            if isinstance(child, dict):
+                stack.append((path + (str(name),), child))
+    sessions.sort(key=lambda i: i["title"])
+    doc_items, seen = [], set()
+    for d in docs or []:
+        if not isinstance(d, dict) or not doc_url_ok(d.get("url")) or not d.get("title") or d["url"] in seen:
+            continue
+        seen.add(d["url"])
+        sub = " \u00b7 ".join(str(d[k]) for k in ("system", "project") if d.get(k))
+        tags = [t for t in str(d.get("tags") or "").split() if t][:12]
+        doc_items.append({"id": str(d.get("key") or d["url"]), "title": str(d["title"]), "subtitle": sub,
+                          "keywords": tags + ([str(d["project"])] if d.get("project") else []),
+                          "value": "opendoc:" + d["url"]})
+    return [{"key": FEED_KEY, "label": f"tmux \u00b7 {host}", "items": sessions[:2000]},
+            {"key": DOCS_FEED_KEY, "label": "Docs", "items": doc_items[:2000]}]
+
+
+class PalettePusher:
+    """Sends each palette group when it changes, and every REFRESH seconds
+    anyway: cmux keeps them in memory only, so a relaunch forgets them."""
+    REFRESH = 120
+
+    def __init__(self):
+        self.sent = {}
+
+    def push(self, groups, now=None):
+        now = time.time() if now is None else now
+        for g in groups:
+            sig = hashlib.sha1(json.dumps(g, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            last = self.sent.get(g["key"])
+            if last and last[0] == sig and now - last[1] < self.REFRESH:
+                continue
+            if cmux_rpc("palette.set_items", g):
+                self.sent[g["key"]] = (sig, now)
 
 
 def coalesce_actions(items):
@@ -2936,6 +2986,8 @@ def cmd_feeder(a):
     link = {"ms": None, "at": 0.0}
     link_watch = LinkWatch()
     tty_seen = {}  # surface -> TTY reported to cmux (image paste uploads)
+    palette = PalettePusher()  # sessions and Docs in cmux's command palette
+    palette_at = 0.0
 
     def ping():  # round trip over the shared ControlMaster, every 30s
         while True:
@@ -3281,6 +3333,9 @@ def cmd_feeder(a):
                     if got else f"Nothing matches \u201c{find_state['query']}\u201d"))
             elif time.time() - find_state["sent"] > FIND_TIMEOUT:
                 find_state.update(running=False, text=f"No answer yet; see tmux session {FIND_SESSION}")
+        if tree_data and time.time() - palette_at > 5:
+            palette_at = time.time()
+            palette.push(palette_groups(host, tree_data.get("tree"), docs))
         retitle = link_watch.tick(tree.online(), {leaf_surface(rt, l): st["sessions"].get(l, "")
                                                   for l in leaves(st["tree"]) if leaf_surface(rt, l)})
         if retitle:
