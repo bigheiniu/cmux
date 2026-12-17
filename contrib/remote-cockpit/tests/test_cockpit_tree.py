@@ -1520,3 +1520,43 @@ class FeederReportsSlotTTYs(Base):
         self.ck.report_slot_ttys("h", "t", seen)
         self.assertEqual(sorted((c["surface_id"], c["tty_name"], c["workspace_id"]) for c in calls),
                          [(f"S-{l1}", "ttys001", "WS"), (f"S-{l2}", "ttys002", "WS")])
+
+
+class PaletteItems(Base):
+    """Sessions and Docs go into cmux's command palette (palette.set_items);
+    choosing one comes back as a feed action the feeder already handles."""
+
+    TREE = {"children": {"rsi": {"children": {}, "sessions": [{"name": "rsi-project"}, {"name": "rsi-env"}]}},
+            "sessions": [{"name": "sev2"}]}
+    DOCS = [{"key": "ephy:a", "url": "https://ephy.amazon.dev/a/x", "title": "Notes", "system": "ephy",
+             "project": "rsi-future", "tags": "rl env"},
+            {"key": "bad", "url": "http://evil.example/x", "title": "Nope"}]
+
+    def test_sessions_and_docs_become_palette_groups(self):
+        groups = self.ck.palette_groups("dev02", self.TREE, self.DOCS)
+        by_key = {g["key"]: g for g in groups}
+        s = by_key[self.ck.FEED_KEY]
+        self.assertEqual({i["title"] for i in s["items"]}, {"rsi-project", "rsi-env", "sev2"})
+        self.assertIn("dev02", s["label"])
+        rsi = next(i for i in s["items"] if i["title"] == "rsi-env")
+        self.assertEqual(rsi["value"], "put:rsi-env")
+        self.assertEqual(rsi["subtitle"], "rsi")
+        d = by_key[self.ck.DOCS_FEED_KEY]
+        self.assertEqual([i["value"] for i in d["items"]], ["opendoc:https://ephy.amazon.dev/a/x"])  # unsafe URL dropped
+        self.assertIn("rl", d["items"][0]["keywords"])
+
+    def test_a_palette_pick_on_the_docs_group_is_ours(self):
+        ev = {"name": "sidebar.feed.action", "payload": {"key": self.ck.DOCS_FEED_KEY, "value": "opendoc:https://ephy.amazon.dev/a/x"}}
+        self.assertEqual(self.ck.feed_action(ev), "opendoc:https://ephy.amazon.dev/a/x")
+
+    def test_push_only_on_change_and_again_after_a_while(self):
+        calls = []
+        self.ck.cmux_rpc = lambda m, p, timeout=5: calls.append((m, p["key"])) or True
+        pusher = self.ck.PalettePusher()
+        groups = self.ck.palette_groups("dev02", self.TREE, self.DOCS)
+        pusher.push(groups, now=0)
+        self.assertEqual(len(calls), 2)
+        pusher.push(groups, now=5)
+        self.assertEqual(len(calls), 2)            # unchanged
+        pusher.push(groups, now=5 + self.ck.PalettePusher.REFRESH)
+        self.assertEqual(len(calls), 4)            # re-sent: cmux may have relaunched
