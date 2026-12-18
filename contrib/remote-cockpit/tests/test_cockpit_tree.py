@@ -166,6 +166,7 @@ class AutoPlace(Base):
         st["active"] = ids[2]
         st["mru"] = [ids[2], ids[0], ids[3], ids[1]]
         self.ck.save_state("h", "t", st)
+        self.frames = {l: (800, 600) for l in ids}
         new = self.ck.auto_place("h", "t", "z")
         st = self.ck.load_state("h", "t")
         self.assertEqual([st["sessions"].get(l) for l in ids + [new]], ["a", "b", "c", "d", "z"])
