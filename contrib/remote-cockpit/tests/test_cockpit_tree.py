@@ -160,9 +160,23 @@ class AutoPlace(Base):
         st = self.ck.load_state("h", "t")
         self.assertEqual(self.ck.slot_names(st), ["z"])
 
-    def test_at_the_limit_replaces_the_least_recently_used(self):
+    def test_at_the_limit_opens_a_tab_in_the_active_pane_and_closes_nothing(self):
         st = self.state("grid", ["a", "b", "c", "d"])
         ids = self.ck.leaves(st["tree"])
+        st["active"] = ids[2]
+        st["mru"] = [ids[2], ids[0], ids[3], ids[1]]
+        self.ck.save_state("h", "t", st)
+        new = self.ck.auto_place("h", "t", "z")
+        st = self.ck.load_state("h", "t")
+        self.assertEqual([st["sessions"].get(l) for l in ids + [new]], ["a", "b", "c", "d", "z"])
+        self.assertEqual(self.ck.find_pane(st["tree"], new), self.ck.find_pane(st["tree"], ids[2]))
+        create = next(c for m, c in self.rpc if m == "surface.create")
+        self.assertEqual(create["pane_id"], f"P-{ids[2]}")
+
+    def test_at_the_limit_falls_back_to_replacing_when_no_tab_opens(self):
+        st = self.state("grid", ["a", "b", "c", "d"])
+        ids = self.ck.leaves(st["tree"])
+        st["active"] = "gone"
         st["mru"] = [ids[2], ids[0], ids[3], ids[1]]
         self.ck.save_state("h", "t", st)
         self.ck.auto_place("h", "t", "z")
