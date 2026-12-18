@@ -55,7 +55,7 @@ CACHE_ROOT = Path.home() / ".cache" / "cmux-cockpit"
 CM_DIR = CACHE_ROOT / "cm"
 TREE_SCRIPT = os.environ.get("COCKPIT_TREE_SCRIPT", "~/workspace/PostTrain/scripts/tmux-tree.py")
 TLS_SESSION = os.environ.get("COCKPIT_TLS_SESSION", "tls")  # the Claude session that owns tls
-AUTO_SPLIT_LIMIT = 4  # a click splits until there are this many panes, then replaces
+AUTO_SPLIT_LIMIT = 4  # a click splits until there are this many panes, then opens a tab
 UNGROUPED = "\u672a\u5f52\u7c7b"  # the ungrouped folder name the remote tmux-tree.py emits
 
 # Quick arrangements: name -> (pane count, sketch). Order is the cycle order.
@@ -1750,8 +1750,8 @@ def add_tab(host, tab, leaf, name):
 
 def auto_place(host, tab, name):
     """Click on a session: show it (focus if shown, else fill an empty pane, else
-    split the largest pane along its longer side, else replace the pane looked
-    at least recently)."""
+    split the largest pane along its longer side, else open a tab in the active
+    pane; replacing the pane looked at least recently is the last resort)."""
     st = load_state(host, tab)
     order = leaves(st["tree"])
     shown = next((l for l in order if st["sessions"].get(l) == name), None)
@@ -1776,6 +1776,12 @@ def auto_place(host, tab, name):
                 return new
         target = order[-1]
     else:
+        # At the limit: a new tab in the pane you are on, so nothing closes.
+        if st["active"] in order:
+            new = add_tab(host, tab, st["active"], name)
+            if new:
+                focus_leaf(host, tab, new)
+                return new
         mru = st.get("mru") or []
         never = [l for l in order if l not in mru]
         target = never[0] if never else mru[-1]
