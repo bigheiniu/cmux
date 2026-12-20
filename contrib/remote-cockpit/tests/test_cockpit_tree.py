@@ -1557,7 +1557,7 @@ class PaletteItems(Base):
         self.assertEqual(rsi["value"], "put:rsi-env")
         self.assertEqual(rsi["subtitle"], "rsi")
         d = by_key[self.ck.DOCS_FEED_KEY]
-        self.assertEqual([i["value"] for i in d["items"]], ["opendoc:https://ephy.amazon.dev/a/x"])  # unsafe URL dropped
+        self.assertEqual([i["value"] for i in d["items"]], ["openext:https://ephy.amazon.dev/a/x"])  # default browser; unsafe URL dropped
         self.assertIn("rl", d["items"][0]["keywords"])
 
     def test_sessions_own_the_switcher_and_docs_answer_to_d(self):
@@ -1596,10 +1596,19 @@ class TreePopup(Base):
         self.assertEqual(self.calls, [("sidebar.popup.show", {"name": self.ck.SIDEBAR_NAME})])
 
     def test_a_pick_hides_the_popup_and_other_verbs_do_not(self):
-        for verb in ("put", "putin", "opendoc", "drop", "splitwith"):
+        for verb in ("put", "putin", "opendoc", "openext", "drop", "splitwith"):
             self.ck.after_verb(verb)
-        self.assertEqual([m for m, _ in self.calls], ["sidebar.popup.hide"] * 5)
+        self.assertEqual([m for m, _ in self.calls], ["sidebar.popup.hide"] * 6)
         self.calls.clear()
         for verb in ("treeview", "doctab", "cycle", "zoom"):
             self.ck.after_verb(verb)
         self.assertEqual(self.calls, [])
+
+
+class DocTapsOpenExternally(unittest.TestCase):
+    """A tap on a doc row opens the default browser; a bmux tab is in the menu."""
+
+    def test_sidebar_taps_send_openext(self):
+        js = (Path(__file__).resolve().parent.parent / "sidebars" / "cockpit.js").read_text()
+        self.assertEqual(js.count("send(`opendoc:"), 1)  # only "Open in a bmux tab"
+        self.assertIn('Button("Open in a bmux tab", () => send(`opendoc:', js)
