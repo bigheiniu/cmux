@@ -249,7 +249,7 @@ function resetNav() {
 }
 function activate(row) {
   if (row.kind === "doc") {
-    send(`opendoc:${row.url}`);
+    send(`openext:${row.url}`);
     return true;
   }
   if (row.kind === "session") {
@@ -363,7 +363,7 @@ function askRow(it) {
     .cursor("pointer")
     .background(() => (selectedKey() === it().sel ? "#5A8DEE33" : null))
     .help(() => it().why)
-    .onTap(() => send(it().url ? `opendoc:${it().url}` : `put:${it().name}`));
+    .onTap(() => send(it().url ? `openext:${it().url}` : `put:${it().name}`));
   return it().url ? h : draggable(h, JSON.stringify({ session: it().name }));
 }
 const ask = () => ForEach({ items: () => askItems(), key: (it) => it.key }, askRow);
@@ -606,7 +606,7 @@ function treeRowBody(r) {
     .help(() => (r().kind === "doc" ? docHelp(r()) : (previews() ?? {})[r().name] || ""))
     .onTap(() => {
       const row = r();
-      if (row.kind === "doc") send(`opendoc:${row.url}`);
+      if (row.kind === "doc") send(`openext:${row.url}`);
       else if (row.kind === "more") toggleFolder(row.path);
       else if (row.kind === "folder") {
         if (!row.pinned) toggleFolder(row.path);
@@ -618,8 +618,8 @@ function treeRowBody(r) {
         ? [Button("Expand all", () => setAllFolders(true)), Button("Collapse all", () => setAllFolders(false))]
         : r().kind === "doc"
         ? [
-            Button("Open in a bmux tab", () => send(`opendoc:${r().url}`)),
             Button("Open in default browser", () => send(`openext:${r().url}`)),
+            Button("Open in a bmux tab", () => send(`opendoc:${r().url}`)),
             Button("Copy link", () => clipboard.write(r().url)),
             ...(r().tmux ? [Divider(), Button(`Go to tmux session ${r().tmux}`, () => send(`put:${r().tmux}`))] : []),
           ]

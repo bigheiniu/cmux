@@ -1130,7 +1130,7 @@ SIDEBAR_DIR = Path.home() / ".config" / "cmux" / "sidebars"
 SIDEBAR_SOURCES = Path(SELF).parent / "sidebars"
 FEED_KEY = "cockpit"
 SIDEBAR_NAME = "cockpit"  # sidebars/cockpit.js, also shown as the tree pop-up
-PICK_VERBS = ("put", "putin", "opendoc", "drop", "splitwith")  # a pick closes the pop-up
+PICK_VERBS = ("put", "putin", "opendoc", "openext", "drop", "splitwith")  # a pick closes the pop-up
 
 
 def tree_popup(show):
@@ -1324,7 +1324,7 @@ def palette_groups(host, tree, docs):
         tags = [t for t in str(d.get("tags") or "").split() if t][:12]
         doc_items.append({"id": str(d.get("key") or d["url"]), "title": str(d["title"]), "subtitle": sub,
                           "keywords": tags + ([str(d["project"])] if d.get("project") else []),
-                          "value": "opendoc:" + d["url"]})
+                          "value": "openext:" + d["url"]})
     # Sessions own cmux's switcher (Cmd+P opens on them, "t:" too); "d:" is Docs.
     return [{"key": FEED_KEY, "label": f"tmux \u00b7 {host}", "items": sessions[:2000], "prefix": "t", "default": True},
             {"key": DOCS_FEED_KEY, "label": "Docs", "items": doc_items[:2000], "prefix": "d", "default": False}]
