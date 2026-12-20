@@ -8,10 +8,27 @@ extension TerminalController {
         guard let key = params["key"] as? String, CustomSidebarFeedStore.isValidKey(key) else {
             return v2PaletteInvalidKey()
         }
+        var prefix = ""
+        if let rawPrefix = params["prefix"] {
+            guard let text = rawPrefix as? String,
+                  let normalized = CommandPaletteExternalItemStore.normalizedPrefix(text) else {
+                return .err(
+                    code: "invalid_params",
+                    message: String(
+                        localized: "socket.palette.items.invalidPrefix",
+                        defaultValue: "palette.set_items prefix must be 1-8 letters or digits, and not \"w\"."
+                    ),
+                    data: nil
+                )
+            }
+            prefix = normalized
+        }
         guard let group = CommandPaletteExternalItemStore.group(
             key: key,
             label: params["label"] as? String,
-            items: params["items"]
+            items: params["items"],
+            prefix: prefix,
+            isDefault: (params["default"] as? Bool) ?? false
         ) else {
             return .err(
                 code: "invalid_params",

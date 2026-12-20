@@ -6,7 +6,9 @@ import Foundation
 /// `palette.set_items {key, label?, items: [{id?, title, subtitle?, keywords?, value}]}`
 /// replaces one group; `palette.clear_items {key?}` drops one or all. The rows
 /// join the switcher's search results (never the empty list), labelled with
-/// the group's `label`, and choosing one publishes `sidebar.feed.action
+/// the group's `label`. A group may set `prefix` ("t" makes `t:` search only
+/// it) and `default` (the switcher then opens on default groups alone, with
+/// `w:` for workspaces); see ``CommandPaletteSwitcherRoute``. Choosing a row publishes `sidebar.feed.action
 /// {key, value}` on the event bus, the same event a custom sidebar tap sends,
 /// so the tool that pushed the rows acts on it. Groups live only in memory and
 /// vanish on relaunch; the pushing tool re-sends them.
@@ -23,7 +25,19 @@ final class CommandPaletteExternalItemStore: @unchecked Sendable {
         let key: String
         let label: String
         let items: [Item]
+        var prefix: String = ""
+        var isDefault: Bool = false
     }
+
+    /// What the switcher needs to route a query, without the rows.
+    struct Routing: Equatable, Sendable {
+        let key: String
+        let prefix: String
+        let isDefault: Bool
+    }
+
+    /// Prefix the switcher keeps for workspaces while a default group owns it.
+    static let workspacesPrefix = "w"
 
     static let shared = CommandPaletteExternalItemStore()
     static let didChangeNotification = Notification.Name("CommandPaletteExternalItemStore.didChange")
@@ -79,6 +93,32 @@ final class CommandPaletteExternalItemStore: @unchecked Sendable {
         return (revision, groups.values.sorted { $0.key < $1.key })
     }
 
+    /// Every group's prefix and default flag, in key order.
+    func routing() -> [Routing] {
+        lock.lock()
+        defer { lock.unlock() }
+        return groups.values
+            .sorted { $0.key < $1.key }
+            .map { Routing(key: $0.key, prefix: $0.prefix, isDefault: $0.isDefault) }
+    }
+
+    /// The groups named by `keys`, in key order.
+    func groups(keys: [String]) -> [Group] {
+        lock.lock()
+        defer { lock.unlock() }
+        return keys.sorted().compactMap { groups[$0] }
+    }
+
+    /// A group prefix, lowercased, or nil when it is not 1-8 letters or digits
+    /// or is the reserved workspaces prefix.
+    static func normalizedPrefix(_ raw: String) -> String? {
+        let prefix = raw.lowercased()
+        guard (1...8).contains(prefix.count),
+              prefix.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII }),
+              prefix != workspacesPrefix else { return nil }
+        return prefix
+    }
+
     private static func postChange() {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: didChangeNotification, object: CommandPaletteExternalItemStore.shared)
@@ -96,7 +136,13 @@ final class CommandPaletteExternalItemStore: @unchecked Sendable {
 
     /// The group a `palette.set_items` request describes, or nil when `items`
     /// is not an array of objects with a non-empty `title` and string `value`.
-    static func group(key: String, label: String?, items rawItems: Any?) -> Group? {
+    static func group(
+        key: String,
+        label: String?,
+        items rawItems: Any?,
+        prefix: String = "",
+        isDefault: Bool = false
+    ) -> Group? {
         guard let rawItems = rawItems as? [Any], rawItems.count <= maxItemsPerGroup else { return nil }
         var items: [Item] = []
         items.reserveCapacity(rawItems.count)
@@ -126,7 +172,58 @@ final class CommandPaletteExternalItemStore: @unchecked Sendable {
             ))
         }
         let cleanedLabel = cleanText(label ?? "")
-        return Group(key: key, label: cleanedLabel.isEmpty ? key : cleanedLabel, items: items)
+        return Group(
+            key: key,
+            label: cleanedLabel.isEmpty ? key : cleanedLabel,
+            items: items,
+            prefix: prefix,
+            isDefault: isDefault
+        )
+    }
+}
+
+/// Which rows a switcher query shows, and the text left to match.
+///
+/// `<prefix>:` shows only the groups with that prefix. Otherwise, when some
+/// group is a default, the switcher shows only default groups (even before
+/// typing) and `w:` brings workspaces back. With no default group, rows join
+/// workspace results once something is typed.
+struct CommandPaletteSwitcherRoute: Equatable, Sendable {
+    var externalKeys: [String]
+    var includesWorkspaces: Bool
+    var matchingQuery: String
+
+    static func route(query: String, groups: [CommandPaletteExternalItemStore.Routing]) -> CommandPaletteSwitcherRoute {
+        let full = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDefault = groups.contains { $0.isDefault }
+        if let colon = full.firstIndex(of: ":") {
+            let head = full[..<colon].lowercased()
+            let rest = full[full.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let matched = groups.filter { !$0.prefix.isEmpty && $0.prefix == head }.map(\.key)
+            if !matched.isEmpty {
+                return CommandPaletteSwitcherRoute(externalKeys: matched, includesWorkspaces: false, matchingQuery: rest)
+            }
+            if hasDefault, head == CommandPaletteExternalItemStore.workspacesPrefix {
+                return CommandPaletteSwitcherRoute(externalKeys: [], includesWorkspaces: true, matchingQuery: rest)
+            }
+        }
+        if hasDefault {
+            return CommandPaletteSwitcherRoute(
+                externalKeys: groups.filter(\.isDefault).map(\.key),
+                includesWorkspaces: false,
+                matchingQuery: full
+            )
+        }
+        return CommandPaletteSwitcherRoute(
+            externalKeys: full.isEmpty ? [] : groups.map(\.key),
+            includesWorkspaces: true,
+            matchingQuery: full
+        )
+    }
+
+    /// The route for `query` against the live store.
+    static func current(query: String) -> CommandPaletteSwitcherRoute {
+        route(query: query, groups: CommandPaletteExternalItemStore.shared.routing())
     }
 }
 

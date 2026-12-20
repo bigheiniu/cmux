@@ -91,14 +91,6 @@ struct CommandPaletteExternalItemsTests {
         #expect(ran == ["cockpit|opendoc:u"])
     }
 
-    @Test("Rows join switcher searches only once something is typed")
-    func onlyWithAQuery() {
-        #expect(ContentView.commandPaletteSwitcherIncludesExternalItems(query: "rsi"))
-        #expect(!ContentView.commandPaletteSwitcherIncludesExternalItems(query: ""))
-        #expect(!ContentView.commandPaletteSwitcherIncludesExternalItems(query: "   "))
-        #expect(!ContentView.commandPaletteSwitcherIncludesExternalItems(query: ">rsi"))
-    }
-
     @Test("An unchanged push does not bump the revision")
     func unchangedPushKeepsRevision() throws {
         let key = uniqueKey("same")

@@ -1006,6 +1006,7 @@ struct ContentView: View {
     @StateObject private var sessionIndexStore = SessionIndexStore()
     @StateObject private var selectedWorkspaceDirectoryObserver = SelectedWorkspaceDirectoryObserver()
     @State private var commandPaletteOverlayRenderModel = CommandPaletteOverlayRenderModel()
+    @State private var customSidebarPopupController = CustomSidebarPopupController()
     @State private var tmuxOverlayExperiment = TmuxOverlayExperimentTargetObserver()
     @State private var tmuxOverlayCoordinator = TmuxWorkspacePaneOverlayCoordinator()
     @State private var backgroundWorkspacePrimeCoordinator = BackgroundWorkspacePrimeCoordinator()
@@ -3214,6 +3215,29 @@ struct ContentView: View {
             }
         })
 
+        view = AnyView(view.onReceive(
+            NotificationCenter.default.publisher(for: CustomSidebarPopupRequest.notificationName)
+        ) { notification in
+            guard let request = CustomSidebarPopupRequest.request(from: notification) else {
+                customSidebarPopupController.hide()
+                return
+            }
+            guard CmuxExtensionSidebarSelection.customSidebarsEnabled,
+                  let window = observedWindow,
+                  Self.shouldHandleCommandPaletteRequest(
+                      observedWindow: window,
+                      requestedWindow: nil,
+                      keyWindow: NSApp.keyWindow,
+                      mainWindow: NSApp.mainWindow
+                  ) else {
+                customSidebarPopupController.hide()
+                return
+            }
+            customSidebarPopupController.show(request, over: window) { now in
+                rightSidebarCustomSidebarDataContext(now: now)
+            }
+        })
+
         view = AnyView(view.onReceive(NotificationCenter.default.publisher(for: .commandPaletteSwitcherRequested)) { notification in
             let requestedWindow = notification.object as? NSWindow
             guard Self.shouldHandleCommandPaletteRequest(
@@ -5257,6 +5281,9 @@ struct ContentView: View {
             if commandPaletteCurrentWorkSnapshot != nil {
                 return String(localized: "commandPalette.currentWork.search", defaultValue: "Find current work")
             }
+            if let placeholder = Self.commandPaletteExternalSearchPlaceholder() {
+                return placeholder
+            }
             return commandPaletteSearchAllSurfaces
                 ? String(localized: "commandPalette.search.switcherPlaceholderAllSurfaces", defaultValue: "Search workspaces and surfaces")
                 : String(localized: "commandPalette.search.switcherPlaceholder", defaultValue: "Search workspaces")
@@ -5271,10 +5298,29 @@ struct ContentView: View {
             if commandPaletteCurrentWorkSnapshot != nil {
                 return String(localized: "commandPalette.currentWork.empty", defaultValue: "No work in this snapshot matches your search.")
             }
+            if !CommandPaletteSwitcherRoute.current(query: commandPaletteQuery).includesWorkspaces {
+                return String(localized: "commandPalette.search.externalEmpty", defaultValue: "Nothing matches your search.")
+            }
             return commandPaletteSearchAllSurfaces
                 ? String(localized: "commandPalette.search.switcherEmptyAllSurfaces", defaultValue: "No workspaces or surfaces match your search.")
                 : String(localized: "commandPalette.search.switcherEmpty", defaultValue: "No workspaces match your search.")
         }
+    }
+
+    /// "Search tmux · dev02 (d: Docs, w: workspaces)" while a default
+    /// external group owns the switcher; nil otherwise.
+    private static func commandPaletteExternalSearchPlaceholder() -> String? {
+        let groups = CommandPaletteExternalItemStore.shared.snapshot().groups
+        let defaults = groups.filter(\.isDefault)
+        guard !defaults.isEmpty else { return nil }
+        let workspaces = String(localized: "commandPalette.search.workspacesHint", defaultValue: "workspaces")
+        let hints = groups.filter { !$0.isDefault && !$0.prefix.isEmpty }.map { "\($0.prefix): \($0.label)" }
+            + ["\(CommandPaletteExternalItemStore.workspacesPrefix): \(workspaces)"]
+        return String(
+            format: String(localized: "commandPalette.search.externalPlaceholder", defaultValue: "Search %1$@ (%2$@)"),
+            defaults.map(\.label).joined(separator: ", "),
+            hints.joined(separator: ", ")
+        )
     }
 
     private var commandPaletteQueryForMatching: String {
@@ -5320,7 +5366,7 @@ struct ContentView: View {
             let suffix = String(query.dropFirst(Self.commandPaletteCommandsPrefix.count))
             return suffix.trimmingCharacters(in: .whitespacesAndNewlines)
         case .switcher:
-            return query.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CommandPaletteSwitcherRoute.current(query: query).matchingQuery
         }
     }
 
@@ -5328,7 +5374,7 @@ struct ContentView: View {
         commandPaletteEntries(
             for: scope,
             includeSurfaces: commandPaletteSwitcherIncludesSurfaceEntries,
-            includeExternalItems: Self.commandPaletteSwitcherIncludesExternalItems(query: commandPaletteQuery),
+            switcherRoute: CommandPaletteSwitcherRoute.current(query: commandPaletteQuery),
             cloudWorkspaceTargets: scope == .switcher ? commandPaletteCloudWorkspaceTargets() : nil
         )
     }
@@ -5336,7 +5382,7 @@ struct ContentView: View {
     private func commandPaletteEntries(
         for scope: CommandPaletteListScope,
         includeSurfaces: Bool,
-        includeExternalItems: Bool = false,
+        switcherRoute: CommandPaletteSwitcherRoute? = nil,
         commandsContext: CommandPaletteCommandsContext? = nil,
         cloudWorkspaceTargets: [CommandPaletteCloudWorkspaceTarget]? = nil
     ) -> [CommandPaletteCommand] {
@@ -5346,18 +5392,10 @@ struct ContentView: View {
         case .switcher:
             return commandPaletteSwitcherEntries(
                 includeSurfaces: includeSurfaces,
-                includeExternalItems: includeExternalItems,
+                switcherRoute: switcherRoute,
                 cloudWorkspaceTargets: cloudWorkspaceTargets
             )
         }
-    }
-
-    /// Rows from ``CommandPaletteExternalItemStore`` join switcher searches
-    /// only once something is typed, so hundreds of them never fill the empty list.
-    nonisolated static func commandPaletteSwitcherIncludesExternalItems(query: String) -> Bool {
-        let scope = commandPaletteListScope(for: query)
-        guard scope == .switcher else { return false }
-        return !commandPaletteQueryForMatching(query: query, scope: scope).isEmpty
     }
 
     nonisolated private static func commandPaletteSwitcherIncludesSurfaceEntries(
@@ -5383,7 +5421,7 @@ struct ContentView: View {
             searchAllSurfaces: commandPaletteSearchAllSurfaces,
             query: effectiveQuery
         )
-        let includeExternalItems = Self.commandPaletteSwitcherIncludesExternalItems(query: effectiveQuery)
+        let switcherRoute = CommandPaletteSwitcherRoute.current(query: effectiveQuery)
         let terminalOpenTargets = resolveCommandPaletteTerminalOpenTargets(for: scope)
         if commandPaletteTerminalOpenTargetAvailability != terminalOpenTargets {
             commandPaletteTerminalOpenTargetAvailability = terminalOpenTargets
@@ -5399,7 +5437,7 @@ struct ContentView: View {
         let fingerprint = commandPaletteEntriesFingerprint(
             for: scope,
             includeSurfaces: includeSurfaces,
-            includeExternalItems: includeExternalItems,
+            switcherRoute: switcherRoute,
             commandsContext: commandsContext,
             cloudWorkspaceTargets: cloudWorkspaceTargets
         )
@@ -5410,7 +5448,7 @@ struct ContentView: View {
         let entries = commandPaletteEntries(
             for: scope,
             includeSurfaces: includeSurfaces,
-            includeExternalItems: includeExternalItems,
+            switcherRoute: switcherRoute,
             commandsContext: commandsContext,
             cloudWorkspaceTargets: cloudWorkspaceTargets
         )
@@ -5779,14 +5817,14 @@ struct ContentView: View {
         commandPaletteEntriesFingerprint(
             for: scope,
             includeSurfaces: commandPaletteSwitcherIncludesSurfaceEntries,
-            includeExternalItems: Self.commandPaletteSwitcherIncludesExternalItems(query: commandPaletteQuery)
+            switcherRoute: CommandPaletteSwitcherRoute.current(query: commandPaletteQuery)
         )
     }
 
     private func commandPaletteEntriesFingerprint(
         for scope: CommandPaletteListScope,
         includeSurfaces: Bool,
-        includeExternalItems: Bool = false,
+        switcherRoute: CommandPaletteSwitcherRoute? = nil,
         commandsContext: CommandPaletteCommandsContext? = nil,
         cloudWorkspaceTargets: [CommandPaletteCloudWorkspaceTarget]? = nil
     ) -> Int {
@@ -5798,7 +5836,7 @@ struct ContentView: View {
         case .switcher:
             return commandPaletteSwitcherEntriesFingerprint(
                 includeSurfaces: includeSurfaces,
-                includeExternalItems: includeExternalItems,
+                switcherRoute: switcherRoute,
                 cloudWorkspaceTargets: cloudWorkspaceTargets
             )
         }
@@ -5813,7 +5851,7 @@ struct ContentView: View {
 
     private func commandPaletteSwitcherEntriesFingerprint(
         includeSurfaces: Bool,
-        includeExternalItems: Bool = false,
+        switcherRoute: CommandPaletteSwitcherRoute? = nil,
         cloudWorkspaceTargets: [CommandPaletteCloudWorkspaceTarget]? = nil
     ) -> Int {
         if commandPaletteCurrentWorkSnapshot != nil {
@@ -5864,7 +5902,15 @@ struct ContentView: View {
             }
         }
         fingerprint = fingerprint &* 31 &+ (commandPaletteCloudWorkspaceTargetsFingerprint ?? 0)
-        fingerprint = fingerprint &* 31 &+ (includeExternalItems ? CommandPaletteExternalItemStore.shared.snapshot().revision &+ 1 : 0)
+        if let switcherRoute {
+            var routeHasher = Hasher()
+            routeHasher.combine(switcherRoute.externalKeys)
+            routeHasher.combine(switcherRoute.includesWorkspaces)
+            if !switcherRoute.externalKeys.isEmpty {
+                routeHasher.combine(CommandPaletteExternalItemStore.shared.snapshot().revision)
+            }
+            fingerprint = fingerprint &* 31 &+ routeHasher.finalize()
+        }
         return fingerprint
     }
 
@@ -6040,11 +6086,14 @@ struct ContentView: View {
 
     private func commandPaletteSwitcherEntries(
         includeSurfaces: Bool,
-        includeExternalItems: Bool = false,
+        switcherRoute: CommandPaletteSwitcherRoute? = nil,
         cloudWorkspaceTargets: [CommandPaletteCloudWorkspaceTarget]? = nil
     ) -> [CommandPaletteCommand] {
         if let snapshot = commandPaletteCurrentWorkSnapshot {
             return commandPaletteCurrentWorkEntries(snapshot: snapshot)
+        }
+        if let switcherRoute, !switcherRoute.includesWorkspaces {
+            return commandPaletteExternalEntries(route: switcherRoute, startRank: 0)
         }
         let windowContexts = commandPaletteSwitcherWindowContexts()
         guard !windowContexts.isEmpty else { return [] }
@@ -6183,15 +6232,20 @@ struct ContentView: View {
             nextRank += 1
         }
 
-        if includeExternalItems {
-            entries.append(contentsOf: CommandPaletteExternalItemCommands.commands(
-                groups: CommandPaletteExternalItemStore.shared.snapshot().groups,
-                startRank: nextRank,
-                run: CommandPaletteExternalItemCommands.publishSelection
-            ))
+        if let switcherRoute {
+            entries.append(contentsOf: commandPaletteExternalEntries(route: switcherRoute, startRank: nextRank))
         }
 
         return entries
+    }
+
+    private func commandPaletteExternalEntries(route: CommandPaletteSwitcherRoute, startRank: Int) -> [CommandPaletteCommand] {
+        guard !route.externalKeys.isEmpty else { return [] }
+        return CommandPaletteExternalItemCommands.commands(
+            groups: CommandPaletteExternalItemStore.shared.groups(keys: route.externalKeys),
+            startRank: startRank,
+            run: CommandPaletteExternalItemCommands.publishSelection
+        )
     }
 
     private func commandPaletteSwitcherWindowContexts() -> [CommandPaletteSwitcherWindowContext] {
