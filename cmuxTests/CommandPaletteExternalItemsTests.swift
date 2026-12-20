@@ -109,4 +109,64 @@ struct CommandPaletteExternalItemsTests {
         CommandPaletteExternalItemStore.shared.set(group)
         #expect(CommandPaletteExternalItemStore.shared.snapshot().revision == revision)
     }
+
+    private typealias Routing = CommandPaletteExternalItemStore.Routing
+    private let cockpitGroups = [
+        Routing(key: "cockpit", prefix: "t", isDefault: true),
+        Routing(key: "cockpit-docs", prefix: "d", isDefault: false),
+    ]
+
+    @Test("With a default group, the switcher opens on it alone, even before typing")
+    func defaultGroupReplacesWorkspaces() {
+        let empty = CommandPaletteSwitcherRoute.route(query: "", groups: cockpitGroups)
+        #expect(empty == CommandPaletteSwitcherRoute(externalKeys: ["cockpit"], includesWorkspaces: false, matchingQuery: ""))
+        let typed = CommandPaletteSwitcherRoute.route(query: " rsi ", groups: cockpitGroups)
+        #expect(typed == CommandPaletteSwitcherRoute(externalKeys: ["cockpit"], includesWorkspaces: false, matchingQuery: "rsi"))
+    }
+
+    @Test("A group prefix narrows to that group and is stripped from the search", arguments: [
+        ("t:rsi", ["cockpit"], "rsi"),
+        ("d: grpo", ["cockpit-docs"], "grpo"),
+        ("D:", ["cockpit-docs"], ""),
+    ])
+    func prefixSelectsGroup(_ query: String, _ keys: [String], _ matching: String) {
+        let route = CommandPaletteSwitcherRoute.route(query: query, groups: cockpitGroups)
+        #expect(route == CommandPaletteSwitcherRoute(externalKeys: keys, includesWorkspaces: false, matchingQuery: matching))
+    }
+
+    @Test("w: brings workspaces back while a default group owns the switcher")
+    func workspacePrefix() {
+        let route = CommandPaletteSwitcherRoute.route(query: "w:main", groups: cockpitGroups)
+        #expect(route == CommandPaletteSwitcherRoute(externalKeys: [], includesWorkspaces: true, matchingQuery: "main"))
+    }
+
+    @Test("Without a default group, rows join workspace searches only once something is typed")
+    func legacyRouting() {
+        let groups = [Routing(key: "a", prefix: "", isDefault: false), Routing(key: "b", prefix: "", isDefault: false)]
+        #expect(CommandPaletteSwitcherRoute.route(query: "", groups: groups)
+            == CommandPaletteSwitcherRoute(externalKeys: [], includesWorkspaces: true, matchingQuery: ""))
+        #expect(CommandPaletteSwitcherRoute.route(query: "w:x", groups: groups)
+            == CommandPaletteSwitcherRoute(externalKeys: ["a", "b"], includesWorkspaces: true, matchingQuery: "w:x"))
+    }
+
+    @Test("palette.set_items stores prefix and default, and rejects a bad prefix")
+    func setItemsRouting() throws {
+        let key = uniqueKey("route")
+        defer { CommandPaletteExternalItemStore.shared.remove(key) }
+        let items: [[String: Any]] = [["title": "swarm", "value": "put:swarm"]]
+        guard case .ok = TerminalController.shared.v2PaletteSetItems(params: [
+            "key": key, "items": items, "prefix": "T", "default": true,
+        ]) else {
+            Issue.record("palette.set_items failed")
+            return
+        }
+        let routing = try #require(CommandPaletteExternalItemStore.shared.routing().first { $0.key == key })
+        #expect(routing == Routing(key: key, prefix: "t", isDefault: true))
+        for bad in ["", "t:", "toolongprefix", "w"] {
+            guard case .err = TerminalController.shared.v2PaletteSetItems(params: ["key": key, "items": items, "prefix": bad]) else {
+                Issue.record("accepted prefix \(bad)")
+                continue
+            }
+        }
+    }
 }
