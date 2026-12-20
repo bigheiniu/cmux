@@ -1560,6 +1560,11 @@ class PaletteItems(Base):
         self.assertEqual([i["value"] for i in d["items"]], ["opendoc:https://ephy.amazon.dev/a/x"])  # unsafe URL dropped
         self.assertIn("rl", d["items"][0]["keywords"])
 
+    def test_sessions_own_the_switcher_and_docs_answer_to_d(self):
+        groups = {g["key"]: g for g in self.ck.palette_groups("dev02", self.TREE, self.DOCS)}
+        self.assertEqual((groups[self.ck.FEED_KEY]["prefix"], groups[self.ck.FEED_KEY]["default"]), ("t", True))
+        self.assertEqual((groups[self.ck.DOCS_FEED_KEY]["prefix"], groups[self.ck.DOCS_FEED_KEY]["default"]), ("d", False))
+
     def test_a_palette_pick_on_the_docs_group_is_ours(self):
         ev = {"name": "sidebar.feed.action", "payload": {"key": self.ck.DOCS_FEED_KEY, "value": "opendoc:https://ephy.amazon.dev/a/x"}}
         self.assertEqual(self.ck.feed_action(ev), "opendoc:https://ephy.amazon.dev/a/x")
@@ -1575,3 +1580,26 @@ class PaletteItems(Base):
         self.assertEqual(len(calls), 2)            # unchanged
         pusher.push(groups, now=5 + self.ck.PalettePusher.REFRESH)
         self.assertEqual(len(calls), 4)            # re-sent: cmux may have relaunched
+
+
+class TreePopup(Base):
+    """The tree pops up over the panes (sidebar.popup.show) and goes away once
+    a pick lands."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.ck.cmux_rpc = lambda m, p, timeout=5: self.calls.append((m, p)) or True
+
+    def test_popup_verb_shows_the_cockpit_sidebar(self):
+        self.ck.tree_popup(True)
+        self.assertEqual(self.calls, [("sidebar.popup.show", {"name": self.ck.SIDEBAR_NAME})])
+
+    def test_a_pick_hides_the_popup_and_other_verbs_do_not(self):
+        for verb in ("put", "putin", "opendoc", "drop", "splitwith"):
+            self.ck.after_verb(verb)
+        self.assertEqual([m for m, _ in self.calls], ["sidebar.popup.hide"] * 5)
+        self.calls.clear()
+        for verb in ("treeview", "doctab", "cycle", "zoom"):
+            self.ck.after_verb(verb)
+        self.assertEqual(self.calls, [])
