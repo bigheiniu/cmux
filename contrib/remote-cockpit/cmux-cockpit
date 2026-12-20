@@ -1129,6 +1129,21 @@ def panes_alive(rt, st):
 SIDEBAR_DIR = Path.home() / ".config" / "cmux" / "sidebars"
 SIDEBAR_SOURCES = Path(SELF).parent / "sidebars"
 FEED_KEY = "cockpit"
+SIDEBAR_NAME = "cockpit"  # sidebars/cockpit.js, also shown as the tree pop-up
+PICK_VERBS = ("put", "putin", "opendoc", "drop", "splitwith")  # a pick closes the pop-up
+
+
+def tree_popup(show):
+    """Pop the session tree up over the panes, or close it."""
+    if show:
+        cmux_rpc("sidebar.popup.show", {"name": SIDEBAR_NAME})
+    else:
+        cmux_rpc("sidebar.popup.hide", {})
+
+
+def after_verb(verb):
+    if verb in PICK_VERBS:
+        tree_popup(False)
 FEED_DEBUG = os.environ.get("COCKPIT_FEED_DEBUG") == "1"
 PREVIEW_REFRESH = 60  # seconds between preview (tooltip) updates in the feed
 FEEDER_EVENT_NAMES = ("sidebar.feed.action", "sidebar.pane_drop", "pane.closed", "surface.closed", "pane.focused")
@@ -1310,8 +1325,9 @@ def palette_groups(host, tree, docs):
         doc_items.append({"id": str(d.get("key") or d["url"]), "title": str(d["title"]), "subtitle": sub,
                           "keywords": tags + ([str(d["project"])] if d.get("project") else []),
                           "value": "opendoc:" + d["url"]})
-    return [{"key": FEED_KEY, "label": f"tmux \u00b7 {host}", "items": sessions[:2000]},
-            {"key": DOCS_FEED_KEY, "label": "Docs", "items": doc_items[:2000]}]
+    # Sessions own cmux's switcher (Cmd+P opens on them, "t:" too); "d:" is Docs.
+    return [{"key": FEED_KEY, "label": f"tmux \u00b7 {host}", "items": sessions[:2000], "prefix": "t", "default": True},
+            {"key": DOCS_FEED_KEY, "label": "Docs", "items": doc_items[:2000], "prefix": "d", "default": False}]
 
 
 class PalettePusher:
@@ -3057,6 +3073,7 @@ def cmd_feeder(a):
 
     def handle(action):
         handle_verb(action)
+        after_verb(action.partition(":")[0])
         if action.partition(":")[0] in LOOK_VERBS:
             name = look_target(action, load_state(host, tab))
             if name:
@@ -3123,6 +3140,8 @@ def cmd_feeder(a):
             if surface and len(order) > 1:
                 cmux_rpc("pane.zoom", {"surface_id": surface, "state": "toggle"})
                 focus_leaf(host, tab, arg)
+        elif verb == "popup" and arg == "tree":  # Cmd+Shift+P "tmux tree": the tree over the panes
+            tree_popup(True)
         elif verb == "cycle" and arg in ("next", "prev"):  # shortcut: 1 -> 2 -> ... -> 1, zoom follows
             cycle_panes(host, tab, 1 if arg == "next" else -1)
         elif verb == "close" and arg in order:
