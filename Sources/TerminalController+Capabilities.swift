@@ -36,6 +36,8 @@ extension TerminalController {
             "system.identify",
             "system.tree",
             "sidebar.custom.open",
+            "sidebar.popup.show",
+            "sidebar.popup.hide",
             "palette.set_items",
             "palette.clear_items",
             "sidebar.feed.set",

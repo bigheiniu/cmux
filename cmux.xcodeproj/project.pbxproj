@@ -1982,6 +1982,7 @@
 		9F476F53B4B484E71DCB26F8 /* CustomSidebarPaneDropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA47C7E90BF63A03CB34EF3C /* CustomSidebarPaneDropTests.swift */; };
 		C57B00010000000000000001 /* CustomSidebarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00010000000000000002 /* CustomSidebarPanel.swift */; };
 		C57B00090000000000000001 /* CustomSidebarPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00090000000000000002 /* CustomSidebarPanelView.swift */; };
+		FCFE17435D8320DFF44AC518 /* CustomSidebarPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BF5946B3102DA09128FB1FC /* CustomSidebarPopup.swift */; };
 		2CAED8BC4B75E1C95D706D45 /* CustomSidebarPopupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */; };
 		C57B00040000000000000015 /* CustomStatusBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00040000000000000016 /* CustomStatusBarView.swift */; };
 		DEBDADADADADADADAD000001 /* DebugDogfoodCredentialResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBDADADADADADADAD000002 /* DebugDogfoodCredentialResolver.swift */; };
@@ -6709,6 +6710,7 @@
 		FA47C7E90BF63A03CB34EF3C /* CustomSidebarPaneDropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CustomSidebarPaneDropTests.swift"; sourceTree = "<group>"; };
 		C57B00010000000000000002 /* CustomSidebarPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/CustomSidebarPanel.swift; sourceTree = "<group>"; };
 		C57B00090000000000000002 /* CustomSidebarPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/CustomSidebarPanelView.swift; sourceTree = "<group>"; };
+		6BF5946B3102DA09128FB1FC /* CustomSidebarPopup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomSidebarPopup.swift; sourceTree = "<group>"; };
 		2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CustomSidebarPopupTests.swift"; sourceTree = "<group>"; };
 		C57B00040000000000000016 /* CustomStatusBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomStatusBarView.swift; sourceTree = "<group>"; };
 		DEBDADADADADADADAD000002 /* DebugDogfoodCredentialResolver.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DebugDogfoodCredentialResolver.swift; sourceTree = "<group>"; };
@@ -12488,6 +12490,7 @@
 				C57B00040000000000000012 /* CustomSidebarFeedStore.swift */,
 				C57B00040000000000000014 /* TerminalController+CustomSidebarFeeds.swift */,
 				C16E4C9C9DC3895D450D3137 /* CommandPaletteExternalItems.swift */,
+				6BF5946B3102DA09128FB1FC /* CustomSidebarPopup.swift */,
 				5DB2C0F56EEC1C642E365BCF /* TerminalController+PaletteItems.swift */,
 				C57B00040000000000000016 /* CustomStatusBarView.swift */,
 				CC0033E15A1B2C3D4E5F0004 /* TerminalController+CommentsCommands.swift */,
@@ -16155,6 +16158,7 @@
 				BDF77F3B5F7947E4868354EF /* CustomSidebarPaneDragPayload.swift in Sources */,
 				C57B00010000000000000001 /* CustomSidebarPanel.swift in Sources */,
 				C57B00090000000000000001 /* CustomSidebarPanelView.swift in Sources */,
+				FCFE17435D8320DFF44AC518 /* CustomSidebarPopup.swift in Sources */,
 				C57B00040000000000000015 /* CustomStatusBarView.swift in Sources */,
 				DEBDADADADADADADAD000001 /* DebugDogfoodCredentialResolver.swift in Sources */,
 				A500D010A1B2C3D4E5F60718 /* DebugLogging.swift in Sources */,

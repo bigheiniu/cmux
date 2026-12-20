@@ -80,6 +80,41 @@ extension TerminalController {
         return .ok(["name": name, "height": clamped.map { $0 as Any } ?? NSNull()])
     }
 
+    /// `sidebar.popup.show {name, width?, height?}`: a custom sidebar file as a
+    /// pop-up over the key window's panes (see ``CustomSidebarPopupRequest``).
+    nonisolated func v2SidebarPopupShow(params: [String: Any]) -> V2CallResult {
+        switch CustomSidebarPopupRequest.parse(
+            params: params,
+            fileURL: { CmuxExtensionSidebarSelection.customSidebarFileURL(forName: $0) }
+        ) {
+        case .failure(.missingName):
+            return .err(
+                code: "invalid_params",
+                message: String(localized: "socket.sidebar.custom.openMissingName", defaultValue: "Open requires a sidebar name."),
+                data: nil
+            )
+        case .failure(.missingFile):
+            return .err(
+                code: "not_found",
+                message: String(localized: "socket.sidebar.custom.missing", defaultValue: "Sidebar file is missing."),
+                data: nil
+            )
+        case .success(let request):
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(CustomSidebarPopupRequest.notification(for: request))
+            }
+            return .ok(["name": request.name, "width": Double(request.size.width), "height": Double(request.size.height)])
+        }
+    }
+
+    /// `sidebar.popup.hide`: closes any open pop-up.
+    nonisolated func v2SidebarPopupHide(params: [String: Any]) -> V2CallResult {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(CustomSidebarPopupRequest.notification(for: nil))
+        }
+        return .ok([:])
+    }
+
     private nonisolated func v2SidebarFeedInvalidKey() -> V2CallResult {
         .err(
             code: "invalid_params",

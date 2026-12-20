@@ -256,6 +256,9 @@ public enum ControlCommandExecutionPolicy: Sendable, Equatable {
         "sidebar.feed.clear",
         "sidebar.feed.emit",
         "sidebar.statusbar.set",
+        // Pop-up show/hide: a file lookup plus an async main-queue notification.
+        "sidebar.popup.show",
+        "sidebar.popup.hide",
         // Palette rows: a lock-guarded store plus an async main-queue notification.
         "palette.set_items",
         "palette.clear_items",
