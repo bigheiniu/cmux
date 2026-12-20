@@ -1982,6 +1982,7 @@
 		9F476F53B4B484E71DCB26F8 /* CustomSidebarPaneDropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA47C7E90BF63A03CB34EF3C /* CustomSidebarPaneDropTests.swift */; };
 		C57B00010000000000000001 /* CustomSidebarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00010000000000000002 /* CustomSidebarPanel.swift */; };
 		C57B00090000000000000001 /* CustomSidebarPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00090000000000000002 /* CustomSidebarPanelView.swift */; };
+		2CAED8BC4B75E1C95D706D45 /* CustomSidebarPopupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */; };
 		C57B00040000000000000015 /* CustomStatusBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57B00040000000000000016 /* CustomStatusBarView.swift */; };
 		DEBDADADADADADADAD000001 /* DebugDogfoodCredentialResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBDADADADADADADAD000002 /* DebugDogfoodCredentialResolver.swift */; };
 		DEBDADADADADADADAD000003 /* DebugDogfoodCredentialResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBDADADADADADADAD000004 /* DebugDogfoodCredentialResolverTests.swift */; };
@@ -6708,6 +6709,7 @@
 		FA47C7E90BF63A03CB34EF3C /* CustomSidebarPaneDropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CustomSidebarPaneDropTests.swift"; sourceTree = "<group>"; };
 		C57B00010000000000000002 /* CustomSidebarPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/CustomSidebarPanel.swift; sourceTree = "<group>"; };
 		C57B00090000000000000002 /* CustomSidebarPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/CustomSidebarPanelView.swift; sourceTree = "<group>"; };
+		2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CustomSidebarPopupTests.swift"; sourceTree = "<group>"; };
 		C57B00040000000000000016 /* CustomStatusBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomStatusBarView.swift; sourceTree = "<group>"; };
 		DEBDADADADADADADAD000002 /* DebugDogfoodCredentialResolver.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DebugDogfoodCredentialResolver.swift; sourceTree = "<group>"; };
 		DEBDADADADADADADAD000004 /* DebugDogfoodCredentialResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugDogfoodCredentialResolverTests.swift; sourceTree = "<group>"; };
@@ -14407,6 +14409,7 @@
 				E2867270AEE2F15984880619 /* SurfaceTabBarTogglePaneZoomTests.swift */,
 				B2B0795F96071B5F2B03B1E7 /* CmuxConfigSidebarEmitActionTests.swift */,
 				C30545644D5E0C4D8B654A96 /* CommandPaletteExternalItemsTests.swift */,
+				2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */,
 			);
 			path = cmuxTests;
 			sourceTree = "<group>";
@@ -19040,6 +19043,7 @@
 				A229999BB6C8A757F54AB35F /* CurrentWorkReducerTests.swift in Sources */,
 				F558AF13B586A86927C736F0 /* CustomSidebarFeedTests.swift in Sources */,
 				9F476F53B4B484E71DCB26F8 /* CustomSidebarPaneDropTests.swift in Sources */,
+				2CAED8BC4B75E1C95D706D45 /* CustomSidebarPopupTests.swift in Sources */,
 				DEBDADADADADADADAD000003 /* DebugDogfoodCredentialResolverTests.swift in Sources */,
 				C0DE31410000000000000103 /* DebugEventLogSerializedAppendTests.swift in Sources */,
 				917300000000000000000001 /* DeferredActionReplacementStackTests.swift in Sources */,

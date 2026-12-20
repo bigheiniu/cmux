@@ -252,6 +252,23 @@ struct RemoteCLIRelayPolicyTests {
         }
     }
 
+    @Test("sidebar pop-up methods never reach the Mac from a remote relay", arguments: [
+        #"{"id":"p5","method":"sidebar.popup.show","params":{"name":"cockpit"}}"#,
+        #"{"id":"p6","method":"sidebar.popup.hide","params":{}}"#,
+    ])
+    func deniesSidebarPopupMethods(_ commandLine: String) throws {
+        let method = commandLine.contains("sidebar.popup.show") ? "sidebar.popup.show" : "sidebar.popup.hide"
+        try withServer { port, unixServer in
+            let exchange = try runPolicyRelayExchange(
+                port: port,
+                relayID: relayID,
+                tokenHex: tokenHex,
+                commandLine: commandLine
+            )
+            expectDenial(exchange, unixServer, method)
+        }
+    }
+
     @Test("palette item methods never reach the Mac from a remote relay", arguments: [
         #"{"id":"p3","method":"palette.set_items","params":{"key":"x","items":[{"title":"t","value":"v"}]}}"#,
         #"{"id":"p4","method":"palette.clear_items","params":{}}"#,
