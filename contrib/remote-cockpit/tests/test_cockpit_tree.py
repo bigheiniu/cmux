@@ -1332,7 +1332,8 @@ class StreamSurvivesAStrayProxy(Base):
         saved = ck.ssh_cmd, ck.remote_python, ck.ssh_env
         ck.ssh_cmd = lambda host, **k: ["sh", "-c"]
         ck.remote_python = lambda mode, *a: ("python3 -c 'import os,subprocess; "
-                                              "subprocess.Popen([\"sleep\", \"20\"], start_new_session=True)' ; "
+                                              "subprocess.Popen([\"sleep\", \"20\"], start_new_session=True, "
+                                              "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)' ; "
                                               "printf '{\"a\":1}\\n'")
         ck.ssh_env = lambda: dict(os.environ)
         try:
