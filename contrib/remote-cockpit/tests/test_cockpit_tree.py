@@ -1322,6 +1322,32 @@ class StreamSurvivesBadBytes(Base):
             ck.ssh_cmd, ck.remote_python, ck.ssh_env = saved
 
 
+class StreamSurvivesAStrayProxy(Base):
+    def test_a_detached_proxy_holding_stderr_does_not_freeze_the_stream(self):
+        # wssh (ssh's ProxyCommand) puts itself in its own session, so killing
+        # ssh's group leaves it alive holding ssh's stderr; reading stderr to EOF
+        # then blocks forever and the stream never reconnects.
+        import os, time
+        ck = self.ck
+        saved = ck.ssh_cmd, ck.remote_python, ck.ssh_env
+        ck.ssh_cmd = lambda host, **k: ["sh", "-c"]
+        ck.remote_python = lambda mode, *a: ("python3 -c 'import os,subprocess; "
+                                              "subprocess.Popen([\"sleep\", \"20\"], start_new_session=True)' ; "
+                                              "printf '{\"a\":1}\\n'")
+        ck.ssh_env = lambda: dict(os.environ)
+        try:
+            s = ck.Stream("h", "tree")
+            got, deadline = [], time.time() + 10
+            while len(got) < 2 and time.time() < deadline:
+                try:
+                    got.append(s.q.get(timeout=0.5))
+                except Exception:
+                    pass
+            self.assertEqual(got, [{"a": 1}, {"a": 1}])  # it reconnected
+        finally:
+            ck.ssh_cmd, ck.remote_python, ck.ssh_env = saved
+
+
 class TreeOfRows(Base):
     """tmux-tree.py's build_tree row shape changes over time (46e727ecda added session_created);
     the host must keep streaming with either shape instead of crashing the tree stream."""
