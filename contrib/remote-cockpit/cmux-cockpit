@@ -1121,6 +1121,24 @@ def list_workspaces():
     return out
 
 
+def workspace_exists(uuid):
+    """Whether workspace `uuid` is open in any cmux window (list-workspaces
+    sees only the caller's), or None if cmux can't say."""
+    res = cmux_rpc_json("system.tree", {})
+    if not isinstance(res, dict):
+        return None
+    stack = [res]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            if o.get("id") == uuid and "panes" in o:
+                return True
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    return False
+
+
 def pid_alive(path):
     try:
         os.kill(int(path.read_text()), 0)
@@ -1532,6 +1550,11 @@ def cmd_up(a):
     if native:
         install_native_ui(st.get("bar_height", 30))
         ensure_feeder(host, tab)
+    if getattr(a, "if_needed", False) and stored and not a.rebuild and not a.layout and panes_alive(rt, st):
+        # Autostart runs in whichever window just opened; our workspace may be
+        # in another one. Rebuild only when it is really gone.
+        if stored in ours or workspace_exists(stored) is not False:
+            return
     if stored in ours and not a.rebuild and not a.layout and panes_alive(rt, st):
         if getattr(a, "if_needed", False):
             return
