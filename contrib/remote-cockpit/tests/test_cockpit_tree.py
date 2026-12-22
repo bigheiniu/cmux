@@ -1639,3 +1639,44 @@ class DocTapsOpenExternally(unittest.TestCase):
         js = (Path(__file__).resolve().parent.parent / "sidebars" / "cockpit.js").read_text()
         self.assertEqual(js.count("send(`opendoc:"), 1)  # only "Open in a bmux tab"
         self.assertIn('Button("Open in a bmux tab", () => send(`opendoc:', js)
+
+
+class UpIfNeededSeesEveryWindow(Base):
+    """`up --if-needed` runs when any cmux window opens; list-workspaces only
+    lists that window, so the cockpit in another window must not look gone
+    and get rebuilt (a duplicate whose id then replaces the live one's)."""
+
+    def args(self):
+        import argparse
+        return argparse.Namespace(host="h", tab="t", layout=None, rebuild=False, quiet=True,
+                                  classic=False, native=False, if_needed=True)
+
+    def run_up(self, tree):
+        calls = []
+        self.write_state({"layout": "single", "slots": ["a"]})
+        self.ck.list_workspaces = lambda: []  # the new window has no cockpit workspace
+        self.ck.panes_alive = lambda rt, st: True
+        self.ck.native_supported = lambda: False
+        self.ck.ensure_master = lambda host: True
+        self.ck.cmux = lambda *a, **k: calls.append(a) or None
+        rpc = self.ck.cmux_rpc_json
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: tree if m == "system.tree" else rpc(m, p, timeout)
+        try:
+            self.ck.cmd_up(self.args())
+        except Exception:
+            pass
+        return calls
+
+    def test_a_cockpit_in_another_window_is_left_alone(self):
+        tree = {"windows": [{"id": "W1", "workspaces": [{"id": "WS", "title": "h \u00b7 t", "panes": []}]}]}
+        calls = self.run_up(tree)
+        self.assertFalse([c for c in calls if c and c[0] == "new-workspace"])
+        self.assertEqual((self.rt / "workspace").read_text(), "WS")
+
+    def test_a_closed_cockpit_is_rebuilt(self):
+        calls = self.run_up({"windows": [{"id": "W1", "workspaces": []}]})
+        self.assertTrue([c for c in calls if c and c[0] == "new-workspace"])
+
+    def test_an_unreachable_cmux_does_not_rebuild(self):
+        calls = self.run_up(None)
+        self.assertFalse([c for c in calls if c and c[0] == "new-workspace"])
