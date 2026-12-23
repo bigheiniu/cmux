@@ -1139,6 +1139,48 @@ def workspace_exists(uuid):
     return False
 
 
+def adopt_workspace(host, tab):
+    """When the stored workspace id is gone but exactly one workspace titled
+    like this cockpit is open (a rebuild's new workspace got closed), point
+    the feeder back at it. Returns True when it adopted one."""
+    rt = runtime_dir(host, tab)
+    stored = (rt / "workspace").read_text().strip() if (rt / "workspace").exists() else ""
+    res = cmux_rpc_json("system.tree", {})
+    if not isinstance(res, dict):
+        return False
+    title, spaces, stack = f"{host} \u00b7 {tab}", [], [res]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            if "panes" in o and isinstance(o.get("id"), str):
+                spaces.append((o["id"], o.get("title")))
+            stack.extend(o.values())
+        elif isinstance(o, list):
+            stack.extend(o)
+    if any(u == stored for u, _ in spaces):
+        return False
+    mine = [u for u, t in spaces if t == title]
+    if len(mine) != 1:
+        return False
+    (rt / "workspace").write_text(mine[0])
+    # The workspace predates every surface file: let reconcile trust them all,
+    # so panes closed meanwhile are dropped instead of waiting forever.
+    os.utime(rt / "workspace", (0, 0))
+    log_rebuild(rt, f"adopted live workspace {mine[0]} (stored {stored or '-'} is gone)")
+    return True
+
+
+def log_rebuild(rt, what):
+    """One line per workspace id change in rebuild.log, with who asked, to trace stray rebuilds."""
+    try:
+        parent = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())],
+                                capture_output=True, text=True, timeout=3).stdout.strip()[:200]
+        with open(rt / "rebuild.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what} | argv={sys.argv[1:]} parent={parent}\n")
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def pid_alive(path):
     try:
         os.kill(int(path.read_text()), 0)
@@ -1575,6 +1617,7 @@ def cmd_up(a):
             break
         time.sleep(0.25)
     (rt / "workspace").write_text(new or ref)
+    log_rebuild(rt, f"new workspace {new or ref} (was {stored or '-'}, ours={ours})")
     for u in ours:
         if u != new:
             cmux("close-workspace", "--force", "--workspace", u)
@@ -3332,6 +3375,7 @@ def cmd_feeder(a):
             last_reconcile = time.time()
             report_slot_ttys(host, tab, tty_seen)
             try:
+                adopt_workspace(host, tab)
                 reconcile(host, tab)
             except Exception as e:  # never let a cmux hiccup kill the feeder
                 print(f"reconcile: {e}", file=sys.stderr)
