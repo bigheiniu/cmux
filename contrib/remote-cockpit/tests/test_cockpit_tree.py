@@ -1680,3 +1680,33 @@ class UpIfNeededSeesEveryWindow(Base):
     def test_an_unreachable_cmux_does_not_rebuild(self):
         calls = self.run_up(None)
         self.assertFalse([c for c in calls if c and c[0] == "new-workspace"])
+
+
+class AdoptsTheLiveWorkspace(Base):
+    """A stale workspace id (a rebuild whose new workspace was closed) must not
+    strand the feeder: it adopts the live workspace with the cockpit's title."""
+
+    def tree(self, *spaces):
+        return {"windows": [{"id": "W", "workspaces": [{"id": u, "title": t, "panes": []} for u, t in spaces]}]}
+
+    def run_adopt(self, tree):
+        self.ck.cmux_rpc_json = lambda m, p, timeout=5: tree if m == "system.tree" else None
+        return self.ck.adopt_workspace("h", "t")
+
+    def test_a_missing_id_is_replaced_by_the_live_cockpit(self):
+        (self.rt / "workspace").write_text("GONE")
+        self.assertTrue(self.run_adopt(self.tree(("LIVE", "h \u00b7 t"), ("X", "other"))))
+        self.assertEqual((self.rt / "workspace").read_text(), "LIVE")
+        # surface files from before the adoption still count, so closed panes get dropped
+        self.assertLess((self.rt / "workspace").stat().st_mtime, time.time() - 3600)
+
+    def test_a_live_id_is_kept(self):
+        (self.rt / "workspace").write_text("WS")
+        self.assertFalse(self.run_adopt(self.tree(("WS", "h \u00b7 t"), ("LIVE", "h \u00b7 t"))))
+        self.assertEqual((self.rt / "workspace").read_text(), "WS")
+
+    def test_nothing_is_adopted_when_cmux_is_unreachable_or_ambiguous(self):
+        (self.rt / "workspace").write_text("GONE")
+        self.assertFalse(self.run_adopt(None))
+        self.assertFalse(self.run_adopt(self.tree(("A", "h \u00b7 t"), ("B", "h \u00b7 t"))))
+        self.assertEqual((self.rt / "workspace").read_text(), "GONE")
