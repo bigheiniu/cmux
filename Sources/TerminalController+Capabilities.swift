@@ -38,6 +38,7 @@ extension TerminalController {
             "sidebar.custom.open",
             "sidebar.popup.show",
             "sidebar.popup.hide",
+            "surface.conversation.set",
             "palette.set_items",
             "palette.clear_items",
             "sidebar.feed.set",

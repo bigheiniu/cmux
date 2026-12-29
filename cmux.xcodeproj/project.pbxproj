@@ -1639,6 +1639,7 @@
 		CA9A10000000000000000003 /* CmuxProductAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = CA9A10000000000000000002 /* CmuxProductAnalytics */; };
 		CA9A10000000000000000004 /* CmuxProductAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = CA9A10000000000000000002 /* CmuxProductAnalytics */; };
 		A5C0DE0000000000000000A3 /* CMUXProjectModel in Frameworks */ = {isa = PBXBuildFile; productRef = A5C0DE0000000000000000A2 /* CMUXProjectModel */; };
+		CC0DE90000000000000000A3 /* CmuxRemoteConversation in Frameworks */ = {isa = PBXBuildFile; productRef = CC0DE90000000000000000A2 /* CmuxRemoteConversation */; };
 		CC0DE10000000000000000A3 /* CmuxRemoteDaemon in Frameworks */ = {isa = PBXBuildFile; productRef = CC0DE10000000000000000A2 /* CmuxRemoteDaemon */; };
 		CC0DE30000000000000000A3 /* CmuxRemoteSession in Frameworks */ = {isa = PBXBuildFile; productRef = CC0DE30000000000000000A2 /* CmuxRemoteSession */; };
 		CC0DE20000000000000000A3 /* CmuxRemoteWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = CC0DE20000000000000000A2 /* CmuxRemoteWorkspace */; };
@@ -4090,6 +4091,7 @@
 		766E1CF043A4DC547CB08FB3 /* TerminalController+SSHTui.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3197FBB0911D71D4EC1719 /* TerminalController+SSHTui.swift */; };
 		413F407A3FDE62533B6C33E0 /* TerminalController+SSHTuiSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53300833C8E02424D6168BD6 /* TerminalController+SSHTuiSessions.swift */; };
 		D11F75A81600B400376861D3 /* TerminalController+SSHWorkspaceResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = C48B23C47B58CA29EAC5FAC6 /* TerminalController+SSHWorkspaceResolution.swift */; };
+		280E2FA1A5D28CE8C6BA4024 /* TerminalController+SurfaceConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B4D5C4A4B43D5DE33E02A9E /* TerminalController+SurfaceConversation.swift */; };
 		AE55B7F6000000000000A004 /* TerminalController+SurfaceInputState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE55B7F6000000000000A003 /* TerminalController+SurfaceInputState.swift */; };
 		699581141E8D4560A7B156BD /* TerminalController+SurfaceMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3114E97F34044B0783A3B6F8 /* TerminalController+SurfaceMove.swift */; };
 		C1336903A1B2C3D4E5F60718 /* TerminalController+SurfaceResumeApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1336904A1B2C3D4E5F60718 /* TerminalController+SurfaceResumeApproval.swift */; };
@@ -4121,6 +4123,8 @@
 		C7A505000000000000000002 /* TerminalControllerTopSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A505000000000000000001 /* TerminalControllerTopSupport.swift */; };
 		C7A50B000000000000000002 /* TerminalControllerV2ParamParsingSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A50B000000000000000001 /* TerminalControllerV2ParamParsingSupport.swift */; };
 		A5C41105A1B2C3D4E5F60718 /* TerminalControllingTTYWaiter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5C41106A1B2C3D4E5F60718 /* TerminalControllingTTYWaiter.swift */; };
+		E8EE1D684D24C050198A9E12 /* TerminalConversationRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 232874CFEECDCE45B9E10BB3 /* TerminalConversationRequest.swift */; };
+		48522826302FD9BBDC492427 /* TerminalConversationRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7FACEB5CD8E96328860B435 /* TerminalConversationRequestTests.swift */; };
 		C0DE7C0A0000000000000001 /* TerminalCopyAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE7C0A0000000000000002 /* TerminalCopyAction.swift */; };
 		C7A1A8B7E267C7B0D02B6BD3 /* TerminalCopyConfirmationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFBEF3C280B3683394335075 /* TerminalCopyConfirmationView.swift */; };
 		6190C0126190C0126190C012 /* TerminalCopyOnSelectManagedConfigLayeringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6190C0116190C0116190C011 /* TerminalCopyOnSelectManagedConfigLayeringTests.swift */; };
@@ -8788,6 +8792,7 @@
 		BA3197FBB0911D71D4EC1719 /* TerminalController+SSHTui.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RemoteTui/TerminalController+SSHTui.swift"; sourceTree = "<group>"; };
 		53300833C8E02424D6168BD6 /* TerminalController+SSHTuiSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RemoteTui/TerminalController+SSHTuiSessions.swift"; sourceTree = "<group>"; };
 		C48B23C47B58CA29EAC5FAC6 /* TerminalController+SSHWorkspaceResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RemoteTui/TerminalController+SSHWorkspaceResolution.swift"; sourceTree = "<group>"; };
+		8B4D5C4A4B43D5DE33E02A9E /* TerminalController+SurfaceConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalController+SurfaceConversation.swift"; sourceTree = "<group>"; };
 		AE55B7F6000000000000A003 /* TerminalController+SurfaceInputState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalController+SurfaceInputState.swift"; sourceTree = "<group>"; };
 		3114E97F34044B0783A3B6F8 /* TerminalController+SurfaceMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalController+SurfaceMove.swift"; sourceTree = "<group>"; };
 		C1336904A1B2C3D4E5F60718 /* TerminalController+SurfaceResumeApproval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalController+SurfaceResumeApproval.swift"; sourceTree = "<group>"; };
@@ -8819,6 +8824,8 @@
 		C7A505000000000000000001 /* TerminalControllerTopSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalControllerTopSupport.swift; sourceTree = "<group>"; };
 		C7A50B000000000000000001 /* TerminalControllerV2ParamParsingSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalControllerV2ParamParsingSupport.swift; sourceTree = "<group>"; };
 		A5C41106A1B2C3D4E5F60718 /* TerminalControllingTTYWaiter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalControllingTTYWaiter.swift; sourceTree = "<group>"; };
+		232874CFEECDCE45B9E10BB3 /* TerminalConversationRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalConversationRequest.swift; sourceTree = "<group>"; };
+		C7FACEB5CD8E96328860B435 /* TerminalConversationRequestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalConversationRequestTests.swift"; sourceTree = "<group>"; };
 		C0DE7C0A0000000000000002 /* TerminalCopyAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCopyAction.swift; sourceTree = "<group>"; };
 		FFBEF3C280B3683394335075 /* TerminalCopyConfirmationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCopyConfirmationView.swift; sourceTree = "<group>"; };
 		6190C0116190C0116190C011 /* TerminalCopyOnSelectManagedConfigLayeringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCopyOnSelectManagedConfigLayeringTests.swift; sourceTree = "<group>"; };
@@ -9567,6 +9574,7 @@
 				F0C0A1000000000000000003 /* CmuxPhonePush in Frameworks */,
 				CA9A10000000000000000003 /* CmuxProductAnalytics in Frameworks */,
 				A5C0DE0000000000000000A3 /* CMUXProjectModel in Frameworks */,
+				CC0DE90000000000000000A3 /* CmuxRemoteConversation in Frameworks */,
 				CC0DE10000000000000000A3 /* CmuxRemoteDaemon in Frameworks */,
 				CC0DE30000000000000000A3 /* CmuxRemoteSession in Frameworks */,
 				CC0DE20000000000000000A3 /* CmuxRemoteWorkspace in Frameworks */,
@@ -12491,6 +12499,8 @@
 				C57B00040000000000000014 /* TerminalController+CustomSidebarFeeds.swift */,
 				C16E4C9C9DC3895D450D3137 /* CommandPaletteExternalItems.swift */,
 				6BF5946B3102DA09128FB1FC /* CustomSidebarPopup.swift */,
+				8B4D5C4A4B43D5DE33E02A9E /* TerminalController+SurfaceConversation.swift */,
+				232874CFEECDCE45B9E10BB3 /* TerminalConversationRequest.swift */,
 				5DB2C0F56EEC1C642E365BCF /* TerminalController+PaletteItems.swift */,
 				C57B00040000000000000016 /* CustomStatusBarView.swift */,
 				CC0033E15A1B2C3D4E5F0004 /* TerminalController+CommentsCommands.swift */,
@@ -14413,6 +14423,7 @@
 				B2B0795F96071B5F2B03B1E7 /* CmuxConfigSidebarEmitActionTests.swift */,
 				C30545644D5E0C4D8B654A96 /* CommandPaletteExternalItemsTests.swift */,
 				2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */,
+				C7FACEB5CD8E96328860B435 /* TerminalConversationRequestTests.swift */,
 			);
 			path = cmuxTests;
 			sourceTree = "<group>";
@@ -14612,6 +14623,7 @@
 				CC0DE00000000000000000A2 /* CmuxCore */,
 				CC0DE10000000000000000A2 /* CmuxRemoteDaemon */,
 				CC0DE20000000000000000A2 /* CmuxRemoteWorkspace */,
+				CC0DE90000000000000000A2 /* CmuxRemoteConversation */,
 				CC0DE30000000000000000A2 /* CmuxRemoteSession */,
 				A8BD195031FC4B82B4354297 /* StackAuth */,
 				EFB18E3B3099DFE2ECA3C263 /* CMUXMobileCore */,
@@ -14908,6 +14920,7 @@
 				D0F6A0000000000000000001 /* XCLocalSwiftPackageReference "CmuxAgentDeliveryCore" */,
 				CC0DE10000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteDaemon" */,
 				CC0DE20000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteWorkspace" */,
+				CC0DE90000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteConversation" */,
 				CC0DE30000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteSession" */,
 				28B798BB9086C8E6B60C3355 /* XCLocalSwiftPackageReference "stack-auth-swift-sdk-prerelease" */,
 				0C69E6A5FA9B0513E68DF443 /* XCLocalSwiftPackageReference "CMUXMobileCore" */,
@@ -17550,6 +17563,7 @@
 				766E1CF043A4DC547CB08FB3 /* TerminalController+SSHTui.swift in Sources */,
 				413F407A3FDE62533B6C33E0 /* TerminalController+SSHTuiSessions.swift in Sources */,
 				D11F75A81600B400376861D3 /* TerminalController+SSHWorkspaceResolution.swift in Sources */,
+				280E2FA1A5D28CE8C6BA4024 /* TerminalController+SurfaceConversation.swift in Sources */,
 				AE55B7F6000000000000A004 /* TerminalController+SurfaceInputState.swift in Sources */,
 				699581141E8D4560A7B156BD /* TerminalController+SurfaceMove.swift in Sources */,
 				C1336903A1B2C3D4E5F60718 /* TerminalController+SurfaceResumeApproval.swift in Sources */,
@@ -17578,6 +17592,7 @@
 				C7A50A000000000000000002 /* TerminalControllerPaneResizeSupport.swift in Sources */,
 				C7A505000000000000000002 /* TerminalControllerTopSupport.swift in Sources */,
 				C7A50B000000000000000002 /* TerminalControllerV2ParamParsingSupport.swift in Sources */,
+				E8EE1D684D24C050198A9E12 /* TerminalConversationRequest.swift in Sources */,
 				C0DE7C0A0000000000000001 /* TerminalCopyAction.swift in Sources */,
 				C7A1A8B7E267C7B0D02B6BD3 /* TerminalCopyConfirmationView.swift in Sources */,
 				EC010B01 /* TerminalCustomUploadRunner.swift in Sources */,
@@ -19646,6 +19661,7 @@
 				8C4BBF2DEF6DF93F395A9EE7 /* TerminalControllerSocketSecurityTests.swift in Sources */,
 				9C1BEA3D2E6F49709A71C020 /* TerminalControllerTerminalTextTests.swift in Sources */,
 				A5C41105A1B2C3D4E5F60718 /* TerminalControllingTTYWaiter.swift in Sources */,
+				48522826302FD9BBDC492427 /* TerminalConversationRequestTests.swift in Sources */,
 				6190C0126190C0126190C012 /* TerminalCopyOnSelectManagedConfigLayeringTests.swift in Sources */,
 				6277E32DA3CFCD625C6BD4E0 /* TerminalDictationAccessibilityTests.swift in Sources */,
 				8C5664ADD64CB9E3A831D7C8 /* TerminalFocusTestFixture.swift in Sources */,
@@ -20627,6 +20643,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/macOS/CmuxRemoteWorkspace;
 		};
+		CC0DE90000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteConversation" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/macOS/CmuxRemoteConversation;
+		};
 		CC0DE30000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteSession" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/macOS/CmuxRemoteSession;
@@ -21050,6 +21070,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = CC0DE20000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteWorkspace" */;
 			productName = CmuxRemoteWorkspace;
+		};
+		CC0DE90000000000000000A2 /* CmuxRemoteConversation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = CC0DE90000000000000000A1 /* XCLocalSwiftPackageReference "CmuxRemoteConversation" */;
+			productName = CmuxRemoteConversation;
 		};
 		CC0DE30000000000000000A2 /* CmuxRemoteSession */ = {
 			isa = XCSwiftPackageProductDependency;

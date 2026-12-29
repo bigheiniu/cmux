@@ -259,6 +259,8 @@ public enum ControlCommandExecutionPolicy: Sendable, Equatable {
         // Pop-up show/hide: a file lookup plus an async main-queue notification.
         "sidebar.popup.show",
         "sidebar.popup.hide",
+        // Conversation mode: one v2MainSync hop to mount or remove an overlay view.
+        "surface.conversation.set",
         // Palette rows: a lock-guarded store plus an async main-queue notification.
         "palette.set_items",
         "palette.clear_items",

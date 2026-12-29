@@ -10830,6 +10830,8 @@ final class GhosttySurfaceScrollView: NSView {
     private let imageTransferIndicatorSpinner: NSProgressIndicator
     private let imageTransferCancelButton: NSButton
     private var searchOverlayHostingView: NSHostingView<SurfaceSearchOverlayRoot>?
+    /// Native conversation view shown over the terminal (Conversation mode).
+    private(set) var conversationOverlayView: NSView?
     private let deferredSearchOverlayMutationScheduler = MainActorDeferredActionScheduler()
     private let imageTransferIndicatorShowScheduler = MainActorDeferredActionScheduler()
     private lazy var pasteFailureNoticePresenter = TerminalPasteFailureNoticePresenter()
@@ -11478,6 +11480,11 @@ final class GhosttySurfaceScrollView: NSView {
     override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let overlay = conversationOverlayView,
+           overlay.superview === self,
+           let hit = overlay.hitTest(convert(point, to: overlay)) {
+            return hit
+        }
         if let overlay = cloudTerminalReconnectOverlayView,
            overlay.superview === self,
            let hit = overlay.hitTest(convert(point, to: overlay)) {
@@ -11628,6 +11635,9 @@ final class GhosttySurfaceScrollView: NSView {
         synchronizeCloudTerminalReconnectOverlay()
         if let overlay = searchOverlayHostingView {
             _ = setFrameIfNeeded(overlay, to: contentFrame)
+        }
+        if let conversationOverlayView {
+            _ = setFrameIfNeeded(conversationOverlayView, to: contentFrame)
         }
         bringPaneDropTargetToFrontIfNeeded()
         updateNotificationRingPath()
@@ -12397,6 +12407,39 @@ final class GhosttySurfaceScrollView: NSView {
                 force: true
             )
         }
+    }
+
+    /// Shows `view` over the terminal content, or removes the current one when nil.
+    func setConversationOverlay(_ view: NSView?) {
+        if conversationOverlayView === view { return }
+        let previous = conversationOverlayView
+        let previousHadFocus = previous.map { overlay in
+            (window?.firstResponder as? NSView).map { $0 === overlay || $0.isDescendant(of: overlay) } ?? false
+        } ?? false
+        previous?.removeFromSuperview()
+        conversationOverlayView = view
+        if let view {
+            view.frame = sessionContentFrame
+            view.autoresizingMask = []
+            addSubview(view, positioned: .above, relativeTo: nil)
+            updateKeyboardCopyModeBadgeZOrder(relativeTo: view)
+            if let window, window.isKeyWindow, currentTerminalSurfaceOwnsFirstResponder() || previousHadFocus {
+                focusConversationOverlay(view, in: window)
+            }
+        } else if previousHadFocus, let window {
+            window.makeFirstResponder(surfaceView)
+        }
+    }
+
+    var isConversationOverlayVisible: Bool { conversationOverlayView != nil }
+
+    private func focusConversationOverlay(_ overlay: NSView, in window: NSWindow) {
+        if let responder = window.firstResponder as? NSView,
+           responder === overlay || responder.isDescendant(of: overlay) {
+            return
+        }
+        surfaceView.terminalSurface?.setFocus(false)
+        window.makeFirstResponder(overlay)
     }
 
     func syncKeyStateIndicator(text: String?) {
@@ -13543,6 +13586,12 @@ final class GhosttySurfaceScrollView: NSView {
 #if DEBUG
             cmuxDebugLog("find.applyFirstResponder SKIP surface=\(surfaceShort) reason=commandPaletteVisible")
 #endif
+            return
+        }
+        if let conversationOverlayView {
+            // Conversation mode: keys go to the conversation view, never the
+            // hidden terminal behind it.
+            focusConversationOverlay(conversationOverlayView, in: window)
             return
         }
         if surfaceView.terminalSurface?.searchState != nil {

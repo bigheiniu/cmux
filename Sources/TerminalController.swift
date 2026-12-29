@@ -2180,6 +2180,8 @@ class TerminalController {
             return v2Result(id: request.id, v2SidebarPopupShow(params: request.params))
         case "sidebar.popup.hide":
             return v2Result(id: request.id, v2SidebarPopupHide(params: request.params))
+        case "surface.conversation.set":
+            return v2Result(id: request.id, v2SurfaceConversationSet(params: request.params))
         case "palette.set_items":
             return v2Result(id: request.id, v2PaletteSetItems(params: request.params))
         case "palette.clear_items":
