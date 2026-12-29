@@ -1710,3 +1710,75 @@ class AdoptsTheLiveWorkspace(Base):
         self.assertFalse(self.run_adopt(None))
         self.assertFalse(self.run_adopt(self.tree(("A", "h \u00b7 t"), ("B", "h \u00b7 t"))))
         self.assertEqual((self.rt / "workspace").read_text(), "GONE")
+
+
+class ConversationMode(Base):
+    """convo:toggle shows the focused pane's session as the native
+    conversation view, over a loopback forward to the bmux-mobile server."""
+
+    def setUp(self):
+        super().setUp()
+        self.st = {"tree": self.ck.tsplit("right", self.ck.pane_node(["A"]), self.ck.pane_node(["B"])),
+                   "sessions": {"A": "alpha", "B": "beta"}, "active": "A"}
+        self.write_state(self.st)
+        self.surfaces(self.ck.load_state("h", "t"))
+        self.ck.CONFIG_ROOT.mkdir(parents=True, exist_ok=True)
+        (self.ck.CONFIG_ROOT / "conversation.json").write_text(
+            json.dumps({"port": 8790, "origin": "https://tunnel.example"}))
+        self.forwards = []
+        self.forward_ok = True
+
+        class Done:
+            def __init__(self, rc):
+                self.returncode = rc
+
+        def run_ssh(argv, timeout, input=None, text=False, env=None):
+            self.forwards.append(argv)
+            return Done(0 if self.forward_ok else 1)
+        self.ck.run_ssh = run_ssh
+
+    def convo_calls(self):
+        return [p for m, p in self.rpc if m == "surface.conversation.set"]
+
+    def test_toggle_on_forwards_loopback_and_targets_the_session(self):
+        self.assertTrue(self.ck.toggle_conversation("h", "t", "A"))
+        fwd = self.forwards[-1]
+        self.assertIn("-O", fwd)
+        self.assertEqual(fwd[fwd.index("-L") + 1], "127.0.0.1:8790:127.0.0.1:8790")
+        self.assertEqual(self.convo_calls()[-1], {
+            "surface_id": "S-A", "state": "on", "base_url": "http://127.0.0.1:8790",
+            "origin": "https://tunnel.example", "session": "alpha"})
+
+    def test_toggle_again_turns_it_off(self):
+        self.ck.toggle_conversation("h", "t", "A")
+        self.assertTrue(self.ck.toggle_conversation("h", "t", "A"))
+        self.assertEqual(self.convo_calls()[-1], {"surface_id": "S-A", "state": "off"})
+
+    def test_no_config_or_failed_forward_does_nothing(self):
+        (self.ck.CONFIG_ROOT / "conversation.json").unlink()
+        self.assertFalse(self.ck.toggle_conversation("h", "t", "A"))
+        (self.ck.CONFIG_ROOT / "conversation.json").write_text(json.dumps({"port": 8790, "origin": "https://x"}))
+        self.forward_ok = False
+        self.assertFalse(self.ck.toggle_conversation("h", "t", "A"))
+        self.assertEqual(self.convo_calls(), [])
+
+    def test_a_bad_config_is_ignored(self):
+        for cfg in ({"port": "8790", "origin": "https://x"}, {"port": 99999, "origin": "https://x"},
+                    {"port": 8790, "origin": "javascript:x"}):
+            (self.ck.CONFIG_ROOT / "conversation.json").write_text(json.dumps(cfg))
+            self.assertIsNone(self.ck.conversation_config(), cfg)
+
+    def test_a_new_session_in_the_pane_is_retargeted(self):
+        self.ck.toggle_conversation("h", "t", "A")
+        self.ck.assign("h", "t", "A", "gamma")
+        self.assertEqual(self.convo_calls()[-1]["session"], "gamma")
+        self.assertEqual(self.convo_calls()[-1]["state"], "on")
+
+    def test_a_pane_with_a_new_surface_starts_in_terminal_mode(self):
+        self.ck.toggle_conversation("h", "t", "A")
+        (self.rt / "A.surface").write_text("S-A2")  # rebuilt pane: the overlay died with the old surface
+        self.ck.assign("h", "t", "A", "gamma")
+        self.assertEqual(len(self.convo_calls()), 1)
+        self.ck.toggle_conversation("h", "t", "A")
+        self.assertEqual(self.convo_calls()[-1]["state"], "on")
+        self.assertEqual(self.convo_calls()[-1]["surface_id"], "S-A2")

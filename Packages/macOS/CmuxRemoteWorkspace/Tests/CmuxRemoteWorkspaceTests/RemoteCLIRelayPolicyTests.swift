@@ -269,6 +269,19 @@ struct RemoteCLIRelayPolicyTests {
         }
     }
 
+    @Test("conversation mode never reaches the Mac from a remote relay")
+    func deniesSurfaceConversationSet() throws {
+        try withServer { port, unixServer in
+            let exchange = try runPolicyRelayExchange(
+                port: port,
+                relayID: relayID,
+                tokenHex: tokenHex,
+                commandLine: #"{"id":"c1","method":"surface.conversation.set","params":{"surface_id":"6F1C2D3E-4A5B-4C6D-8E9F-0A1B2C3D4E5F","state":"on","base_url":"http://127.0.0.1:8790","origin":"https://x.test","session":"s"}}"#
+            )
+            expectDenial(exchange, unixServer, "surface.conversation.set")
+        }
+    }
+
     @Test("palette item methods never reach the Mac from a remote relay", arguments: [
         #"{"id":"p3","method":"palette.set_items","params":{"key":"x","items":[{"title":"t","value":"v"}]}}"#,
         #"{"id":"p4","method":"palette.clear_items","params":{}}"#,
