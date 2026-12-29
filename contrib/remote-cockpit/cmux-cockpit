@@ -1674,7 +1674,71 @@ def assign(host, tab, leaf, name):
     s[leaf] = name
     save_state(host, tab, st)
     kick(host, tab, kicked)
+    for l in kicked:  # a pane in Conversation mode follows its new session
+        if conversation_mark(host, tab, l):
+            set_conversation(host, tab, l, bool(s.get(l)))
     return st
+
+
+def conversation_config():
+    """{port, origin} for Conversation mode from conversation.json, or None.
+    `port` is the bmux-mobile server's port on the host, forwarded to the same
+    loopback port here (its Host check wants 127.0.0.1:<port>); `origin` is
+    the Origin it expects on POSTs."""
+    try:
+        c = json.loads((CONFIG_ROOT / "conversation.json").read_text())
+    except (OSError, ValueError):
+        return None
+    port, origin = (c.get("port"), c.get("origin")) if isinstance(c, dict) else (None, None)
+    if type(port) is not int or not 1 <= port <= 65535:
+        return None
+    if not isinstance(origin, str) or not origin.startswith(("https://", "http://")):
+        return None
+    return {"port": port, "origin": origin.rstrip("/")}
+
+
+def conversation_forward(host, port):
+    """Loopback-only local forward on the shared master (idempotent)."""
+    spec = f"127.0.0.1:{port}:127.0.0.1:{port}"
+    try:
+        return run_ssh(ssh_cmd(host)[:-1] + ["-O", "forward", "-L", spec, host], timeout=10).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def conversation_mark(host, tab, leaf):
+    """The surface showing the conversation for `leaf`, or "" (terminal mode)."""
+    rt = runtime_dir(host, tab)
+    try:
+        surface = (rt / f"{leaf}.convo").read_text().strip()
+    except OSError:
+        return ""
+    return surface if surface and surface == leaf_surface(rt, leaf) else ""
+
+
+def set_conversation(host, tab, leaf, on):
+    rt = runtime_dir(host, tab)
+    surface = leaf_surface(rt, leaf)
+    mark = rt / f"{leaf}.convo"
+    if not surface:
+        return False
+    if not on:
+        mark.unlink(missing_ok=True)
+        cmux_rpc_json("surface.conversation.set", {"surface_id": surface, "state": "off"})
+        return True
+    cfg, name = conversation_config(), leaf_session(host, tab, leaf)
+    if not cfg or not name or not conversation_forward(host, cfg["port"]):
+        return False
+    cmux_rpc_json("surface.conversation.set", {
+        "surface_id": surface, "state": "on", "base_url": f"http://127.0.0.1:{cfg['port']}",
+        "origin": cfg["origin"], "session": name})
+    mark.write_text(surface)
+    return True
+
+
+def toggle_conversation(host, tab, leaf):
+    """Switch pane `leaf` between Terminal and Conversation mode."""
+    return set_conversation(host, tab, leaf, not conversation_mark(host, tab, leaf))
 
 
 def focus_leaf(host, tab, leaf):
@@ -3213,6 +3277,10 @@ def cmd_feeder(a):
             if surface and len(order) > 1:
                 cmux_rpc("pane.zoom", {"surface_id": surface, "state": "toggle"})
                 focus_leaf(host, tab, arg)
+        elif verb == "convo":  # convo[:<leaf>]: Terminal <-> Conversation for the focused (or given) pane
+            leaf = arg if arg in order else st.get("active")
+            if leaf in order:
+                toggle_conversation(host, tab, leaf)
         elif verb == "popup" and arg == "tree":  # Cmd+Shift+P "tmux tree": the tree over the panes
             tree_popup(True)
         elif verb == "cycle" and arg in ("next", "prev"):  # shortcut: 1 -> 2 -> ... -> 1, zoom follows

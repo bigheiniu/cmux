@@ -1718,7 +1718,7 @@ class ConversationMode(Base):
 
     def setUp(self):
         super().setUp()
-        self.st = {"tree": self.ck.tsplit("right", self.ck.pane_node(["A"]), self.ck.pane_node(["B"])),
+        self.st = {"tree": self.ck.tsplit("horizontal", self.ck.pane_node(["A"]), self.ck.pane_node(["B"])),
                    "sessions": {"A": "alpha", "B": "beta"}, "active": "A"}
         self.write_state(self.st)
         self.surfaces(self.ck.load_state("h", "t"))
