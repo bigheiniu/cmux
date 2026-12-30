@@ -1737,8 +1737,27 @@ def set_conversation(host, tab, leaf, on):
 
 
 def toggle_conversation(host, tab, leaf):
-    """Switch pane `leaf` between Terminal and Conversation mode."""
-    return set_conversation(host, tab, leaf, not conversation_mark(host, tab, leaf))
+    """Switch pane `leaf` between Terminal and Conversation mode. The app
+    decides (the view's own Terminal button closes it behind our back) and
+    reports the result, which becomes the mark."""
+    rt = runtime_dir(host, tab)
+    surface = leaf_surface(rt, leaf)
+    if not surface:
+        return False
+    cfg, name = conversation_config(), leaf_session(host, tab, leaf)
+    if not cfg or not name or not conversation_forward(host, cfg["port"]):
+        return set_conversation(host, tab, leaf, False) if conversation_mark(host, tab, leaf) else False
+    res = cmux_rpc_json("surface.conversation.set", {
+        "surface_id": surface, "state": "toggle", "base_url": f"http://127.0.0.1:{cfg['port']}",
+        "origin": cfg["origin"], "session": name})
+    if not isinstance(res, dict):
+        return False
+    mark = rt / f"{leaf}.convo"
+    if res.get("conversation"):
+        mark.write_text(surface)
+    else:
+        mark.unlink(missing_ok=True)
+    return True
 
 
 def conversation_leaves(host, tab):
