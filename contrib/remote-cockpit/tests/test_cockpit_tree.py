@@ -1782,3 +1782,26 @@ class ConversationMode(Base):
         self.ck.toggle_conversation("h", "t", "A")
         self.assertEqual(self.convo_calls()[-1]["state"], "on")
         self.assertEqual(self.convo_calls()[-1]["surface_id"], "S-A2")
+
+    def test_all_turns_every_pane_on_then_off(self):
+        self.assertTrue(self.ck.toggle_all_conversations("h", "t"))
+        on = {p["surface_id"]: p for p in self.convo_calls()}
+        self.assertEqual(set(on), {"S-A", "S-B"})
+        self.assertEqual({p["session"] for p in on.values()}, {"alpha", "beta"})
+        self.assertTrue(self.ck.any_conversation("h", "t"))
+        self.ck.toggle_all_conversations("h", "t")
+        self.assertEqual([p["state"] for p in self.convo_calls()[-2:]], ["off", "off"])
+        self.assertFalse(self.ck.any_conversation("h", "t"))
+
+    def test_all_with_one_pane_in_terminal_mode_turns_the_rest_on(self):
+        self.ck.toggle_conversation("h", "t", "A")
+        self.ck.toggle_all_conversations("h", "t")
+        self.assertEqual(self.convo_calls()[-1], dict(self.convo_calls()[-1], surface_id="S-B", state="on"))
+        self.assertTrue(self.ck.conversation_mark("h", "t", "A"))
+
+    def test_all_skips_empty_panes(self):
+        st = self.ck.load_state("h", "t")
+        st["sessions"]["B"] = ""
+        self.ck.save_state("h", "t", st)
+        self.ck.toggle_all_conversations("h", "t")
+        self.assertEqual([p["surface_id"] for p in self.convo_calls()], ["S-A"])
