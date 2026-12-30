@@ -1,0 +1,75 @@
+{
+ "about": "[next] blocks in assistant replies -> the reply text without them, and the tappable options. Every client and the server must give exactly these results (see FEATURES.md).",
+ "cases": [
+  {
+   "name": "takes the trailing block only",
+   "in": "Done.\n\n[next]\n- push it\n2. stop here\n[/next]\n",
+   "text": "Done.",
+   "options": [
+    "push it",
+    "stop here"
+   ]
+  },
+  {
+   "name": "a block in the middle is removed and gives no options",
+   "in": "one\n\n[next]\n- a\n[/next]\nmore",
+   "text": "one\n\nmore",
+   "options": []
+  },
+  {
+   "name": "only the last of several blocks gives options",
+   "in": "one\n[next]\n- a\ntwo\n\n[next]\n- b\n[/next]",
+   "text": "one\ntwo",
+   "options": [
+    "b"
+   ]
+  },
+  {
+   "name": "code fences are left alone",
+   "in": "```\n[next]\n- a\n```",
+   "text": "```\n[next]\n- a\n```",
+   "options": []
+  },
+  {
+   "name": "a list whose closing tag was left off",
+   "in": "Done.\n\n[next]\n- go\n- stop",
+   "text": "Done.",
+   "options": [
+    "go",
+    "stop"
+   ]
+  },
+  {
+   "name": "without a closing tag, other text is not a block",
+   "in": "see\n[next]\nis the tag name",
+   "text": "see\n[next]\nis the tag name",
+   "options": []
+  },
+  {
+   "name": "plain lines between the two tags are options too",
+   "in": "Done.\n[next]\n进展怎么样\n出结果了吗\n[/next]",
+   "text": "Done.",
+   "options": [
+    "进展怎么样",
+    "出结果了吗"
+   ]
+  },
+  {
+   "name": "at most four options",
+   "in": "x\n[next]\n- 1\n- 2\n- 3\n- 4\n- 5\n[/next]",
+   "text": "x",
+   "options": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ]
+  },
+  {
+   "name": "no block",
+   "in": "just text",
+   "text": "just text",
+   "options": []
+  }
+ ]
+}

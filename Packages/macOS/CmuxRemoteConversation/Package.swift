@@ -29,6 +29,8 @@ let package = Package(
         .testTarget(
             name: "CmuxRemoteConversationTests",
             dependencies: ["CmuxRemoteConversation"],
+            // Fixtures/next_steps.json is a copy of bmux-mobile's spec/next_steps.json (refresh it from there).
+            resources: [.copy("Fixtures")],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .enableUpcomingFeature("ExistentialAny"),
