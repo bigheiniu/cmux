@@ -28,5 +28,10 @@ enum L {
     static var stateWorking: String { String(localized: "remoteConversation.state.working", defaultValue: "Working", bundle: .module) }
     static var stateWaiting: String { String(localized: "remoteConversation.state.waiting", defaultValue: "Waiting", bundle: .module) }
     static var stateDone: String { String(localized: "remoteConversation.state.done", defaultValue: "Done", bundle: .module) }
+    static var messagePlaceholder: String { String(localized: "remoteConversation.composer.placeholder", defaultValue: "Message Claude (Return to send, Option-Return for a new line)", bundle: .module) }
+    static var send: String { String(localized: "remoteConversation.composer.send", defaultValue: "Send", bundle: .module) }
+    static var slashInTerminal: String { String(localized: "remoteConversation.composer.slash", defaultValue: "Slash commands run in the terminal.", bundle: .module) }
+    static var pendingInTerminal: String { String(localized: "remoteConversation.composer.pending", defaultValue: "Claude is asking something: answer it in the terminal.", bundle: .module) }
+    static var tooLong: String { String(localized: "remoteConversation.composer.tooLong", defaultValue: "Too long: messages are limited to 16 KB.", bundle: .module) }
     static var stateIdle: String { String(localized: "remoteConversation.state.idle", defaultValue: "Idle", bundle: .module) }
 }

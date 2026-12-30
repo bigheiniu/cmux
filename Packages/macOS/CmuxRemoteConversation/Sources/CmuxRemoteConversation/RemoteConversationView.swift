@@ -13,6 +13,8 @@ public struct RemoteConversationView: View {
     @State private var currentMine: String?
     @State private var followBottom = true
     @FocusState private var focused: Bool
+    @FocusState private var composerFocused: Bool
+    @State private var draft = ""
 
     private static let bottomID = "remoteConversation.bottom"
 
@@ -80,6 +82,13 @@ public struct RemoteConversationView: View {
                     jump(press.key == .upArrow ? .up : .down, proxy: proxy)
                     return .handled
                 }
+                .onKeyPress(characters: .alphanumerics, phases: .down) { press in
+                    // Typing in the transcript starts a message.
+                    guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
+                    draft += press.characters
+                    composerFocused = true
+                    return .handled
+                }
                 .onChange(of: model.tailRevision) {
                     if followBottom { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 }
@@ -96,6 +105,8 @@ public struct RemoteConversationView: View {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) }
                 }
             }
+            Divider()
+            composer
         }
         .environment(\.openURL, OpenURLAction { url in
             guard LinkPolicy.allows(url) else { return .discarded }
@@ -106,7 +117,8 @@ public struct RemoteConversationView: View {
             model.reset(target)
             currentMine = nil
             followBottom = true
-            focused = true
+            draft = ""
+            composerFocused = true
             await model.run()
         }
     }
@@ -127,6 +139,75 @@ public struct RemoteConversationView: View {
         followBottom = target == nil
         withAnimation(.easeOut(duration: 0.2)) {
             if let target { proxy.scrollTo(target, anchor: .top) } else { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        }
+    }
+
+    private var composerCheck: ComposerPolicy.Check {
+        ComposerPolicy.check(draft, pending: model.state == "waiting" && model.hasPending)
+    }
+
+    private var composer: some View {
+        let check = composerCheck
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(L.messagePlaceholder, text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...10)
+                    .focused($composerFocused)
+                    .onSubmit { submit() }
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        guard press.modifiers.contains(.option) else { return .ignored }
+                        jumpRequest = press.key == .upArrow ? .up : .down
+                        return .handled
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+                Button(L.send) { submit() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!isSendable(check) || model.sendState == .sending)
+            }
+            switch check {
+            case .needsTerminal(.slashCommand):
+                hint(L.slashInTerminal, terminal: true)
+            case .needsTerminal(.pendingPrompt):
+                hint(L.pendingInTerminal, terminal: true)
+            case .tooLong:
+                hint(L.tooLong, terminal: false)
+            case .send, .empty:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func hint(_ text: String, terminal: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(text).font(.caption).foregroundStyle(.secondary)
+            if terminal {
+                Button(L.openTerminal) { onOpenTerminal() }.buttonStyle(.link).font(.caption)
+            }
+        }
+    }
+
+    private func isSendable(_ check: ComposerPolicy.Check) -> Bool {
+        if case .send = check { return true }
+        return false
+    }
+
+    private func submit() {
+        guard case .send(let text) = composerCheck, model.sendState != .sending else { return }
+        let sent = draft
+        draft = ""
+        followBottom = true
+        currentMine = nil
+        Task {
+            let keep = await model.sendMessage(text)
+            if keep, draft.isEmpty { draft = sent }
+            composerFocused = true
         }
     }
 

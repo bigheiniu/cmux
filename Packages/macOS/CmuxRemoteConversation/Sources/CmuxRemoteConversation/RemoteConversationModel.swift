@@ -110,6 +110,13 @@ final class RemoteConversationModel {
         await send(text)
     }
 
+    /// The message box: returns whether the draft should be kept.
+    func sendMessage(_ text: String) async -> Bool {
+        await send(text)
+        guard case .done(let outcome) = sendState else { return true }
+        return ComposerPolicy.keepsDraft(after: outcome)
+    }
+
     /// Retry only after a failure that sent nothing; a fresh client_id each time.
     func retry() async {
         guard case .done(.failed(_, true)) = sendState, let text = lastSentText else { return }
