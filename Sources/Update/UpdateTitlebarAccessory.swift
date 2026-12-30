@@ -144,6 +144,7 @@ struct TitlebarControlsStyleConfig {
 struct TitlebarControlsLayoutModelSnapshot: Equatable {
     let style: TitlebarControlsStyle
     let contentSize: NSSize
+    var buttons: TitlebarButtonLayout = .current
 }
 
 /// Owns the expensive shortcut/font-derived titlebar size once for every
@@ -195,6 +196,17 @@ final class TitlebarControlsLayoutModel {
                 MainActor.assumeIsolated {
                     guard let self, self.shortcutChangeAffectsLayout(notification) else { return }
                     self.recompute()
+                }
+            }
+        )
+        observers.append(
+            notificationCenter.addObserver(
+                forName: TitlebarButtonLayout.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.recompute()
                 }
             }
         )
@@ -562,7 +574,7 @@ func titlebarHintLayoutRightmostExtent(
 ) -> CGFloat {
     let xOffset = CGFloat(ShortcutHintDebugSettings.clamped(titlebarShortcutHintXOffset))
     var intervals: [ClosedRange<CGFloat>] = []
-    for slot in TitlebarShortcutHintActionSlot.allCases {
+    for slot in TitlebarShortcutHintActionSlot.visible() {
         guard let action = slot.action else { continue }
         let shortcut = KeyboardShortcutSettings.shortcut(for: action)
         guard !shortcut.isUnbound, shortcut.command else { continue }
@@ -594,6 +606,21 @@ enum TitlebarShortcutHintActionSlot: Int, CaseIterable {
     case newTab
     case focusHistoryBack
     case focusHistoryForward
+
+    var controlSlot: MinimalModeSidebarControlActionSlot {
+        switch self {
+        case .toggleSidebar: .toggleSidebar
+        case .showNotifications: .showNotifications
+        case .newTab: .newTab
+        case .focusHistoryBack: .focusHistoryBack
+        case .focusHistoryForward: .focusHistoryForward
+        }
+    }
+
+    /// Hint slots whose button `layout` shows.
+    static func visible(in layout: TitlebarButtonLayout = .current) -> [TitlebarShortcutHintActionSlot] {
+        allCases.filter { layout.contains($0.controlSlot) }
+    }
 
     var action: KeyboardShortcutSettings.Action? {
         switch self {
@@ -627,8 +654,11 @@ enum TitlebarControlsLayoutMetrics {
             + hintTrailingBaseInset
     }
 
-    static func buttonRowWidth(config: TitlebarControlsStyleConfig) -> CGFloat {
-        let ranges = TitlebarControlsHitRegions.buttonXRanges(config: config)
+    static func buttonRowWidth(
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
+    ) -> CGFloat {
+        let ranges = TitlebarControlsHitRegions.buttonXRanges(config: config, layout: layout)
         guard let first = ranges.first, let last = ranges.last else { return 0 }
         return last.upperBound - first.lowerBound
     }
@@ -1135,91 +1165,14 @@ struct TitlebarControlsView: View {
         let hintLayoutItems = titlebarHintLayoutItems(config: config)
         let focusHistoryAvailability = focusHistoryNavigationAvailabilitySnapshot
         let content = HStack(spacing: config.spacing) {
-            TitlebarControlButton(
-                config: config,
-                foregroundColor: foregroundColor,
-                accessibilityIdentifier: "titlebarControl.toggleSidebar",
-                accessibilityLabel: String(localized: "titlebar.sidebar.accessibilityLabel", defaultValue: "Toggle Sidebar"),
-                action: {
-                #if DEBUG
-                cmuxDebugLog("titlebar.toggleSidebar")
-                #endif
-                onToggleSidebar()
-            },
-                rightClickAction: { anchorView, event in
-                    CmuxExtensionSidebarSelection.showMenu(anchorView: anchorView, event: event)
-                }) {
-                sidebarIconLabel(config: config, iconGeometryKeyPrefix: "titlebarControl_toggleSidebarIcon")
+            ForEach(Array(layoutModel.snapshot.buttons.items.enumerated()), id: \.offset) { _, item in
+                titlebarButton(
+                    for: item,
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    focusHistoryAvailability: focusHistoryAvailability
+                )
             }
-            .safeHelp(KeyboardShortcutSettings.Action.toggleSidebar.tooltip(String(localized: "titlebar.sidebar.tooltip", defaultValue: "Show or hide the sidebar")))
-
-            TitlebarControlButton(
-                config: config,
-                foregroundColor: foregroundColor,
-                accessibilityIdentifier: "titlebarControl.showNotifications",
-                accessibilityLabel: String(localized: "titlebar.notifications.accessibilityLabel", defaultValue: "Notifications"),
-                action: {
-                #if DEBUG
-                cmuxDebugLog("titlebar.notifications")
-                #endif
-                onToggleNotifications()
-            }) {
-                ZStack(alignment: .topTrailing) {
-                    iconLabel(
-                        systemName: "bell",
-                        config: config,
-                        foregroundColor: foregroundColor,
-                        iconGeometryKeyPrefix: "titlebarControl_showNotificationsIcon"
-                    )
-
-                    TitlebarNotificationBadge(unreadModel: unreadModel, config: config)
-                }
-                .frame(width: config.buttonSize, height: config.buttonSize)
-            }
-            .background(NotificationsAnchorView { viewModel.notificationsAnchorView = $0 })
-            .safeHelp(KeyboardShortcutSettings.Action.showNotifications.tooltip(String(localized: "titlebar.notifications.tooltip", defaultValue: "Show notifications")))
-
-            TitlebarNewWorkspaceSplitButton(
-                config: config,
-                foregroundColor: foregroundColor,
-                onNewTab: {
-                    #if DEBUG
-                    cmuxDebugLog("titlebar.newTab")
-                    #endif
-                    onNewTab()
-                }
-            )
-
-            TitlebarControlButton(
-                config: config,
-                foregroundColor: foregroundColor,
-                accessibilityIdentifier: "titlebarControl.focusHistoryBack",
-                accessibilityLabel: String(localized: "menu.history.focusBack", defaultValue: "Focus Back"),
-                action: onFocusHistoryBack,
-                isEnabled: focusHistoryAvailability.canNavigateBack,
-                rightClickAction: { anchorView, event in
-                    _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: anchorView, event: event, direction: .back)
-                }
-            ) {
-                iconLabel(systemName: "arrow.left", config: config, foregroundColor: foregroundColor, iconGeometryKeyPrefix: "titlebarControl_focusHistoryBackIcon")
-            }
-            .safeHelp(KeyboardShortcutSettings.Action.focusHistoryBack.tooltip(String(localized: "menu.history.focusBack", defaultValue: "Focus Back")))
-
-            TitlebarControlButton(
-                config: config,
-                foregroundColor: foregroundColor,
-                accessibilityIdentifier: "titlebarControl.focusHistoryForward",
-                accessibilityLabel: String(localized: "menu.history.focusForward", defaultValue: "Focus Forward"),
-                action: onFocusHistoryForward,
-                isEnabled: focusHistoryAvailability.canNavigateForward,
-                rightClickAction: { anchorView, event in
-                    _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: anchorView, event: event, direction: .forward)
-                }
-            ) {
-                iconLabel(systemName: "arrow.right", config: config, foregroundColor: foregroundColor, iconGeometryKeyPrefix: "titlebarControl_focusHistoryForwardIcon")
-            }
-            .safeHelp(KeyboardShortcutSettings.Action.focusHistoryForward.tooltip(String(localized: "menu.history.focusForward", defaultValue: "Focus Forward")))
-
         }
 
         let paddedContent = content.padding(config.groupPadding)
@@ -1242,6 +1195,147 @@ struct TitlebarControlsView: View {
                 .overlay(alignment: .topLeading) {
                     titlebarShortcutHintOverlay(items: hintLayoutItems, config: config)
                 }
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    private func titlebarButton(
+        for item: TitlebarButtonItem,
+        config: TitlebarControlsStyleConfig,
+        foregroundColor: Color,
+        focusHistoryAvailability: FocusHistoryNavigationAvailability
+    ) -> some View {
+        switch item {
+        case .toggleSidebar:
+                TitlebarControlButton(
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    accessibilityIdentifier: "titlebarControl.toggleSidebar",
+                    accessibilityLabel: String(localized: "titlebar.sidebar.accessibilityLabel", defaultValue: "Toggle Sidebar"),
+                    action: {
+                    #if DEBUG
+                    cmuxDebugLog("titlebar.toggleSidebar")
+                    #endif
+                    onToggleSidebar()
+                },
+                    rightClickAction: { anchorView, event in
+                        CmuxExtensionSidebarSelection.showMenu(anchorView: anchorView, event: event)
+                    }) {
+                    sidebarIconLabel(config: config, iconGeometryKeyPrefix: "titlebarControl_toggleSidebarIcon")
+                }
+                .safeHelp(KeyboardShortcutSettings.Action.toggleSidebar.tooltip(String(localized: "titlebar.sidebar.tooltip", defaultValue: "Show or hide the sidebar")))
+        case .showNotifications:
+                TitlebarControlButton(
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    accessibilityIdentifier: "titlebarControl.showNotifications",
+                    accessibilityLabel: String(localized: "titlebar.notifications.accessibilityLabel", defaultValue: "Notifications"),
+                    action: {
+                    #if DEBUG
+                    cmuxDebugLog("titlebar.notifications")
+                    #endif
+                    onToggleNotifications()
+                }) {
+                    ZStack(alignment: .topTrailing) {
+                        iconLabel(
+                            systemName: "bell",
+                            config: config,
+                            foregroundColor: foregroundColor,
+                            iconGeometryKeyPrefix: "titlebarControl_showNotificationsIcon"
+                        )
+
+                        TitlebarNotificationBadge(unreadModel: unreadModel, config: config)
+                    }
+                    .frame(width: config.buttonSize, height: config.buttonSize)
+                }
+                .background(NotificationsAnchorView { viewModel.notificationsAnchorView = $0 })
+                .safeHelp(KeyboardShortcutSettings.Action.showNotifications.tooltip(String(localized: "titlebar.notifications.tooltip", defaultValue: "Show notifications")))
+        case .newWorkspace:
+                TitlebarNewWorkspaceSplitButton(
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    onNewTab: {
+                        #if DEBUG
+                        cmuxDebugLog("titlebar.newTab")
+                        #endif
+                        onNewTab()
+                    }
+                )
+        case .focusHistoryBack:
+                TitlebarControlButton(
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    accessibilityIdentifier: "titlebarControl.focusHistoryBack",
+                    accessibilityLabel: String(localized: "menu.history.focusBack", defaultValue: "Focus Back"),
+                    action: onFocusHistoryBack,
+                    isEnabled: focusHistoryAvailability.canNavigateBack,
+                    rightClickAction: { anchorView, event in
+                        _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: anchorView, event: event, direction: .back)
+                    }
+                ) {
+                    iconLabel(systemName: "arrow.left", config: config, foregroundColor: foregroundColor, iconGeometryKeyPrefix: "titlebarControl_focusHistoryBackIcon")
+                }
+                .safeHelp(KeyboardShortcutSettings.Action.focusHistoryBack.tooltip(String(localized: "menu.history.focusBack", defaultValue: "Focus Back")))
+        case .focusHistoryForward:
+                TitlebarControlButton(
+                    config: config,
+                    foregroundColor: foregroundColor,
+                    accessibilityIdentifier: "titlebarControl.focusHistoryForward",
+                    accessibilityLabel: String(localized: "menu.history.focusForward", defaultValue: "Focus Forward"),
+                    action: onFocusHistoryForward,
+                    isEnabled: focusHistoryAvailability.canNavigateForward,
+                    rightClickAction: { anchorView, event in
+                        _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: anchorView, event: event, direction: .forward)
+                    }
+                ) {
+                    iconLabel(systemName: "arrow.right", config: config, foregroundColor: foregroundColor, iconGeometryKeyPrefix: "titlebarControl_focusHistoryForwardIcon")
+                }
+                .safeHelp(KeyboardShortcutSettings.Action.focusHistoryForward.tooltip(String(localized: "menu.history.focusForward", defaultValue: "Focus Forward")))
+        case .action(let button):
+            TitlebarControlButton(
+                config: config,
+                foregroundColor: foregroundColor,
+                accessibilityIdentifier: "titlebarControl.customAction.\(button.actionID)",
+                accessibilityLabel: button.title,
+                action: {
+                    #if DEBUG
+                    cmuxDebugLog("titlebar.customAction id=\(button.actionID)")
+                    #endif
+                    let window = hostWindowNumber.flatMap { NSApp.window(withWindowNumber: $0) }
+                    _ = AppDelegate.shared?.performTitlebarCustomButton(button, window: window)
+                }
+            ) {
+                customButtonLabel(button, config: config, foregroundColor: foregroundColor)
+            }
+            .safeHelp(button.tooltip ?? button.title)
+        }
+    }
+
+    @ViewBuilder
+    private func customButtonLabel(
+        _ button: TitlebarCustomButton,
+        config: TitlebarControlsStyleConfig,
+        foregroundColor: Color
+    ) -> some View {
+        switch button.icon {
+        case .symbol(let name):
+            iconLabel(systemName: name, config: config, foregroundColor: foregroundColor)
+        case .emoji(let value, let scale):
+            titlebarIconChrome(config: config, iconGeometryKeyPrefix: nil) {
+                Text(value).font(.system(size: config.iconSize * CGFloat(scale)))
+            }
+        case .imagePath:
+            if let image = button.imageData.flatMap(NSImage.init(data:)) {
+                titlebarIconChrome(config: config, iconGeometryKeyPrefix: nil) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .renderingMode(.template)
+                        .frame(width: config.iconSize, height: config.iconSize)
+                }
+            } else {
+                iconLabel(systemName: "questionmark.circle", config: config, foregroundColor: foregroundColor)
+            }
         }
     }
 
@@ -1286,7 +1380,7 @@ struct TitlebarControlsView: View {
     ) -> [(action: KeyboardShortcutSettings.Action, shortcut: StoredShortcut, width: CGFloat, interval: ClosedRange<CGFloat>)] {
         guard shouldShowTitlebarShortcutHints else { return [] }
 
-        return TitlebarShortcutHintActionSlot.allCases.compactMap { slot in
+        return TitlebarShortcutHintActionSlot.visible().compactMap { slot in
             guard let action = slot.action else { return nil }
             let shortcut = KeyboardShortcutSettings.shortcut(for: action)
             guard ShortcutHintTitlebarPolicy.shouldShow(
@@ -1649,6 +1743,8 @@ struct HiddenTitlebarSidebarControlsView: View {
                     )
                     guard availability.canNavigateForward else { return }
                     onFocusHistoryForward()
+                case .customAction0, .customAction1, .customAction2, .customAction3:
+                    AppDelegate.shared?.performTitlebarCustomButton(slot, window: anchorView.window)
                 }
             }
             .frame(

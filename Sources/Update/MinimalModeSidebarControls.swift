@@ -31,63 +31,62 @@ enum TitlebarControlsHitRegions {
     static let outerLeadingPadding: CGFloat = HeaderChromeControlMetrics.titlebarControlsLeadingPadding
     static let buttonCount = MinimalModeSidebarControlActionSlot.allCases.count
 
-    static func buttonXRanges(config: TitlebarControlsStyleConfig) -> [ClosedRange<CGFloat>] {
-        MinimalModeSidebarControlActionSlot.allCases.compactMap {
-            buttonXRange(for: $0, config: config)
+    /// Each shown lane with its x range, left to right. Buttons sit
+    /// `config.spacing` apart; the "+" primary and its menu caret touch.
+    static func slotRanges(
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
+    ) -> [(slot: MinimalModeSidebarControlActionSlot, range: ClosedRange<CGFloat>)] {
+        var x = outerLeadingPadding + config.groupPadding.leading
+        var result: [(slot: MinimalModeSidebarControlActionSlot, range: ClosedRange<CGFloat>)] = []
+        for (index, slot) in layout.slots.enumerated() {
+            if index > 0, slot != .newWorkspaceMenu {
+                x += config.spacing
+            }
+            let width: CGFloat = switch slot {
+            case .newTab:
+                TitlebarNewWorkspaceSplitButtonMetrics.primaryWidth(config: config)
+            case .newWorkspaceMenu:
+                TitlebarNewWorkspaceSplitButtonMetrics.dropdownWidth(config: config)
+            case .toggleSidebar, .showNotifications, .focusHistoryBack, .focusHistoryForward,
+                 .customAction0, .customAction1, .customAction2, .customAction3:
+                config.buttonSize
+            }
+            result.append((slot, x...(x + width)))
+            x += width
         }
+        return result
+    }
+
+    static func buttonXRanges(
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
+    ) -> [ClosedRange<CGFloat>] {
+        slotRanges(config: config, layout: layout).map(\.range)
     }
 
     static func buttonXRange(
         for slot: MinimalModeSidebarControlActionSlot,
-        config: TitlebarControlsStyleConfig
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
     ) -> ClosedRange<CGFloat>? {
-        let startX = outerLeadingPadding + config.groupPadding.leading
-        let sidebarX = startX
-        let notificationsX = sidebarX + config.buttonSize + config.spacing
-        let newTabX = notificationsX + config.buttonSize + config.spacing
-        let newTabWidth = TitlebarNewWorkspaceSplitButtonMetrics.primaryWidth(config: config)
-        let newWorkspaceMenuX = newTabX + newTabWidth
-        let newWorkspaceMenuWidth = TitlebarNewWorkspaceSplitButtonMetrics.dropdownWidth(config: config)
-        let focusBackX = newWorkspaceMenuX + newWorkspaceMenuWidth + config.spacing
-        let focusForwardX = focusBackX + config.buttonSize + config.spacing
-
-        let minX: CGFloat = switch slot {
-        case .toggleSidebar:
-            sidebarX
-        case .showNotifications:
-            notificationsX
-        case .newTab:
-            newTabX
-        case .newWorkspaceMenu:
-            newWorkspaceMenuX
-        case .focusHistoryBack:
-            focusBackX
-        case .focusHistoryForward:
-            focusForwardX
-        }
-        let width: CGFloat = switch slot {
-        case .newTab:
-            newTabWidth
-        case .newWorkspaceMenu:
-            newWorkspaceMenuWidth
-        case .toggleSidebar, .showNotifications, .focusHistoryBack, .focusHistoryForward:
-            config.buttonSize
-        }
-        return minX...(minX + width)
+        slotRanges(config: config, layout: layout).first { $0.slot == slot }?.range
     }
 
     static func sidebarActionSlot(
         at point: NSPoint,
-        config: TitlebarControlsStyleConfig
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
     ) -> MinimalModeSidebarControlActionSlot? {
-        for (index, range) in buttonXRanges(config: config).enumerated() where range.contains(point.x) {
-            return MinimalModeSidebarControlActionSlot(rawValue: index)
-        }
-        return nil
+        slotRanges(config: config, layout: layout).first { $0.range.contains(point.x) }?.slot
     }
 
-    static func pointFallsInButtonColumn(_ point: NSPoint, config: TitlebarControlsStyleConfig) -> Bool {
-        sidebarActionSlot(at: point, config: config) != nil
+    static func pointFallsInButtonColumn(
+        _ point: NSPoint,
+        config: TitlebarControlsStyleConfig,
+        layout: TitlebarButtonLayout = .current
+    ) -> Bool {
+        sidebarActionSlot(at: point, config: config, layout: layout) != nil
     }
 }
 
@@ -111,7 +110,7 @@ final class MinimalModeSidebarControlActionView: NSView {
 
     override init(frame frameRect: NSRect) {
         var buttons: [MinimalModeSidebarControlActionSlot: MinimalModeSidebarControlButton] = [:]
-        for slot in MinimalModeSidebarControlActionSlot.allCases {
+        for slot in Self.allLanes {
             buttons[slot] = Self.makeButton(for: slot)
         }
         self.buttons = buttons
@@ -129,7 +128,7 @@ final class MinimalModeSidebarControlActionView: NSView {
 
     required init?(coder: NSCoder) {
         var buttons: [MinimalModeSidebarControlActionSlot: MinimalModeSidebarControlButton] = [:]
-        for slot in MinimalModeSidebarControlActionSlot.allCases {
+        for slot in Self.allLanes {
             buttons[slot] = Self.makeButton(for: slot)
         }
         self.buttons = buttons
@@ -145,6 +144,9 @@ final class MinimalModeSidebarControlActionView: NSView {
         observeRevealState()
         syncButtons()
     }
+
+    private static let allLanes = MinimalModeSidebarControlActionSlot.allCases
+        + MinimalModeSidebarControlActionSlot.customActionSlots
 
     private static func makeButton(for slot: MinimalModeSidebarControlActionSlot) -> MinimalModeSidebarControlButton {
         let button = MinimalModeSidebarControlButton(slot: slot)
@@ -171,7 +173,7 @@ final class MinimalModeSidebarControlActionView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         guard isRevealed || !requiresRevealedState else { return [] }
-        return MinimalModeSidebarControlActionSlot.allCases.compactMap { buttons[$0] }
+        return TitlebarButtonLayout.current.slots.compactMap { buttons[$0] }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -240,17 +242,21 @@ final class MinimalModeSidebarControlActionView: NSView {
             _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: self, event: event, direction: .back)
         case .focusHistoryForward:
             _ = AppDelegate.shared?.showFocusHistoryContextMenu(anchorView: self, event: event, direction: .forward)
-        case .showNotifications:
+        case .showNotifications, .customAction0, .customAction1, .customAction2, .customAction3:
             super.rightMouseDown(with: event)
         }
     }
 
     override func layout() {
         super.layout()
-        let ranges = TitlebarControlsHitRegions.buttonXRanges(config: config)
-        for (index, range) in ranges.enumerated() {
-            guard let slot = MinimalModeSidebarControlActionSlot(rawValue: index),
-                  let button = buttons[slot] else { continue }
+        let lanes = TitlebarControlsHitRegions.slotRanges(config: config)
+        let shown = Set(lanes.map(\.slot))
+        for (slot, button) in buttons {
+            button.isHidden = !shown.contains(slot)
+            button.setAccessibilityLabel(slot.accessibilityLabel)
+        }
+        for (slot, range) in lanes {
+            guard let button = buttons[slot] else { continue }
             button.frame = NSRect(
                 x: range.lowerBound,
                 y: max(0, (bounds.height - config.buttonSize) / 2),
@@ -304,6 +310,11 @@ final class MinimalModeSidebarControlActionView: NSView {
         NotificationsPopoverVisibilityState.shared.$shownWindowNumbers
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncButtons() }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: TitlebarButtonLayout.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.needsLayout = true }
             .store(in: &cancellables)
     }
 

@@ -72,6 +72,10 @@ struct CmuxConfigFile: Codable, Sendable {
     var agentChat: CmuxAgentChatConfigDefinition?
     var newWorkspaceCommand: String?
     var surfaceTabBarButtons: [CmuxSurfaceTabBarButton]?
+    /// Window titlebar row, left to right: built-in ids (`cmux.toggleSidebar`,
+    /// `cmux.showNotifications`, `cmux.newWorkspace`, `cmux.focusHistoryBack`,
+    /// `cmux.focusHistoryForward`) or action ids. Nil keeps the default row.
+    var titlebarButtons: [String]?
     var commands: [CmuxCommandDefinition]
     var vault: CmuxVaultConfigDefinition?
     var workspaceGroups: CmuxConfigWorkspaceGroupsDefinition?
@@ -80,7 +84,7 @@ struct CmuxConfigFile: Codable, Sendable {
     var remoteTmux: CmuxRemoteTmuxConfigDefinition?
 
     private enum CodingKeys: String, CodingKey {
-        case packs, actions, settingPresets, ui, notifications, agentChat, newWorkspaceCommand, surfaceTabBarButtons, commands, vault, workspaceGroups, remoteTmux
+        case packs, actions, settingPresets, ui, notifications, agentChat, newWorkspaceCommand, surfaceTabBarButtons, titlebarButtons, commands, vault, workspaceGroups, remoteTmux
     }
 
     init(
@@ -92,6 +96,7 @@ struct CmuxConfigFile: Codable, Sendable {
         agentChat: CmuxAgentChatConfigDefinition? = nil,
         newWorkspaceCommand: String? = nil,
         surfaceTabBarButtons: [CmuxSurfaceTabBarButton]? = nil,
+        titlebarButtons: [String]? = nil,
         commands: [CmuxCommandDefinition] = [],
         vault: CmuxVaultConfigDefinition? = nil,
         workspaceGroups: CmuxConfigWorkspaceGroupsDefinition? = nil,
@@ -105,6 +110,7 @@ struct CmuxConfigFile: Codable, Sendable {
         self.agentChat = agentChat
         self.newWorkspaceCommand = newWorkspaceCommand
         self.surfaceTabBarButtons = surfaceTabBarButtons
+        self.titlebarButtons = titlebarButtons
         self.commands = commands
         self.vault = vault
         self.workspaceGroups = workspaceGroups
@@ -160,6 +166,9 @@ struct CmuxConfigFile: Codable, Sendable {
         } else {
             surfaceTabBarButtons = nil
         }
+        titlebarButtons = try container.decodeIfPresent([String].self, forKey: .titlebarButtons)?
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         commands = try container.decodeIfPresent([CmuxCommandDefinition].self, forKey: .commands) ?? []
         vault = try container.decodeIfPresent(CmuxVaultConfigDefinition.self, forKey: .vault)
         workspaceGroups = try container.decodeIfPresent(
@@ -1919,6 +1928,19 @@ final class CmuxConfigStore: ObservableObject {
     /// configured.
     @Published private(set) var workspaceGroupConfigs: [CmuxResolvedWorkspaceGroupConfig] = []
     @Published private(set) var surfaceTabBarButtons: [CmuxSurfaceTabBarButton] = CmuxSurfaceTabBarButton.defaults
+    /// The global cmux.json `titlebarButtons` row, or nil for the default row.
+    @Published private(set) var titlebarButtonLayout: TitlebarButtonLayout? {
+        didSet {
+            if publishesTitlebarButtonLayout { TitlebarButtonLayout.setCurrent(titlebarButtonLayout) }
+        }
+    }
+    /// Set on the main windows' stores so their `titlebarButtons` drive every
+    /// titlebar; other stores (tests, one-off loads) leave the app's row alone.
+    var publishesTitlebarButtonLayout = false {
+        didSet {
+            if publishesTitlebarButtonLayout { TitlebarButtonLayout.setCurrent(titlebarButtonLayout) }
+        }
+    }
     /// Original action-registry reference keyed by resolved surface-tab button id.
     /// Inline buttons have no entry; this survives resolution so discovery UI
     /// never has to infer action identity from equal payloads.
@@ -2449,6 +2471,12 @@ final class CmuxConfigStore: ObservableObject {
         }
         surfaceTabBarWorkspaceCommands = resolvedWorkspaceButtons.workspaceCommands
         surfaceTabBarButtons = resolvedWorkspaceButtons.buttons
+        let configuredTitlebarIDs = globalConfigEntries.lazy.compactMap(\.config.titlebarButtons).first
+        titlebarButtonLayout = configuredTitlebarIDs.map { ids in
+            TitlebarButtonLayout.resolve(ids: ids, globalConfigPath: globalConfigPath) { [resolvedActionLookup] id in
+                resolvedActionLookup[self.canonicalActionID(id)]
+            }
+        }
         notificationHooks = resolvedNotificationHooks
         resolvedNewWorkspaceActionCache = resolvedNewWorkspaceAction.action
         resolvedNewWorkspaceCommandCache = resolvedNewWorkspaceAction.command

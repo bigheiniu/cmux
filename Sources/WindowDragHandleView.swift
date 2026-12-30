@@ -837,8 +837,31 @@ enum MinimalModeSidebarControlActionSlot: Int, CaseIterable {
     case newWorkspaceMenu
     case focusHistoryBack
     case focusHistoryForward
+    /// Lanes for `titlebarButtons` config actions, in list order
+    /// (``TitlebarButtonLayout/customButton(for:)`` names the action).
+    case customAction0
+    case customAction1
+    case customAction2
+    case customAction3
+
+    /// The built-in row, in its default order. Custom lanes exist only in a
+    /// configured ``TitlebarButtonLayout``.
+    static var allCases: [MinimalModeSidebarControlActionSlot] {
+        [.toggleSidebar, .showNotifications, .newTab, .newWorkspaceMenu, .focusHistoryBack, .focusHistoryForward]
+    }
+
+    static let customActionSlots: [MinimalModeSidebarControlActionSlot] = [
+        .customAction0, .customAction1, .customAction2, .customAction3,
+    ]
+
+    var customActionIndex: Int? {
+        Self.customActionSlots.firstIndex(of: self)
+    }
 
     var accessibilityIdentifier: String {
+        if let index = customActionIndex {
+            return "titlebarControl.customAction\(index)"
+        }
         switch self {
         case .toggleSidebar:
             return "titlebarControl.toggleSidebar"
@@ -852,6 +875,8 @@ enum MinimalModeSidebarControlActionSlot: Int, CaseIterable {
             return "titlebarControl.focusHistoryBack"
         case .focusHistoryForward:
             return "titlebarControl.focusHistoryForward"
+        case .customAction0, .customAction1, .customAction2, .customAction3:
+            return "titlebarControl.customAction"
         }
     }
 
@@ -869,6 +894,8 @@ enum MinimalModeSidebarControlActionSlot: Int, CaseIterable {
             return String(localized: "menu.history.focusBack", defaultValue: "Focus Back")
         case .focusHistoryForward:
             return String(localized: "menu.history.focusForward", defaultValue: "Focus Forward")
+        case .customAction0, .customAction1, .customAction2, .customAction3:
+            return TitlebarButtonLayout.current.customButton(for: self)?.title ?? ""
         }
     }
 
@@ -886,6 +913,8 @@ enum MinimalModeSidebarControlActionSlot: Int, CaseIterable {
             return "focusHistoryBack"
         case .focusHistoryForward:
             return "focusHistoryForward"
+        case .customAction0, .customAction1, .customAction2, .customAction3:
+            return "customAction\(customActionIndex ?? 0)"
         }
     }
 
@@ -893,7 +922,7 @@ enum MinimalModeSidebarControlActionSlot: Int, CaseIterable {
         switch self {
         case .toggleSidebar, .newTab, .newWorkspaceMenu, .focusHistoryBack, .focusHistoryForward:
             return true
-        case .showNotifications:
+        case .showNotifications, .customAction0, .customAction1, .customAction2, .customAction3:
             return false
         }
     }

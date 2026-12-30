@@ -378,6 +378,8 @@ final class WindowDecorationsController {
             case .focusHistoryForward:
                 guard context.tabManager.canNavigateForward else { return }
                 context.tabManager.navigateForward()
+            case .customAction0, .customAction1, .customAction2, .customAction3:
+                appDelegate.performTitlebarCustomButton(slot, window: window)
             }
         }
     }

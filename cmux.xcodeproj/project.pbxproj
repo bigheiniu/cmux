@@ -4373,6 +4373,7 @@
 		A5002000 /* THIRD_PARTY_LICENSES.md in Resources */ = {isa = PBXBuildFile; fileRef = A5002001 /* THIRD_PARTY_LICENSES.md */; };
 		F50030050000000000000001 /* TitlebarAccessoryContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50030050000000000000002 /* TitlebarAccessoryContainerView.swift */; };
 		F50030060000000000000001 /* TitlebarAccessoryHostingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50030060000000000000002 /* TitlebarAccessoryHostingView.swift */; };
+		EA2626DD200478B5F35681DD /* TitlebarButtonLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEF525A2F99C76B6481C75E2 /* TitlebarButtonLayout.swift */; };
 		4BE52AB1676B26E2A1EB2929 /* TitlebarButtonLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2520636D28F90686B9C775E5 /* TitlebarButtonLayoutTests.swift */; };
 		C4160A060000000000000001 /* TitlebarChromeGeometryReporting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4160A060000000000000002 /* TitlebarChromeGeometryReporting.swift */; };
 		F50030020000000000000001 /* TitlebarInteractiveControlModifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50030020000000000000002 /* TitlebarInteractiveControlModifier.swift */; };
@@ -9075,6 +9076,7 @@
 		A5002001 /* THIRD_PARTY_LICENSES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_LICENSES.md; sourceTree = SOURCE_ROOT; };
 		F50030050000000000000002 /* TitlebarAccessoryContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitlebarAccessoryContainerView.swift; sourceTree = "<group>"; };
 		F50030060000000000000002 /* TitlebarAccessoryHostingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitlebarAccessoryHostingView.swift; sourceTree = "<group>"; };
+		CEF525A2F99C76B6481C75E2 /* TitlebarButtonLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitlebarButtonLayout.swift; sourceTree = "<group>"; };
 		2520636D28F90686B9C775E5 /* TitlebarButtonLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TitlebarButtonLayoutTests.swift"; sourceTree = "<group>"; };
 		C4160A060000000000000002 /* TitlebarChromeGeometryReporting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Update/TitlebarChromeGeometryReporting.swift; sourceTree = "<group>"; };
 		F50030020000000000000002 /* TitlebarInteractiveControlModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitlebarInteractiveControlModifier.swift; sourceTree = "<group>"; };
@@ -12501,6 +12503,7 @@
 				C57B00040000000000000014 /* TerminalController+CustomSidebarFeeds.swift */,
 				C16E4C9C9DC3895D450D3137 /* CommandPaletteExternalItems.swift */,
 				6BF5946B3102DA09128FB1FC /* CustomSidebarPopup.swift */,
+				CEF525A2F99C76B6481C75E2 /* TitlebarButtonLayout.swift */,
 				8B4D5C4A4B43D5DE33E02A9E /* TerminalController+SurfaceConversation.swift */,
 				232874CFEECDCE45B9E10BB3 /* TerminalConversationRequest.swift */,
 				5DB2C0F56EEC1C642E365BCF /* TerminalController+PaletteItems.swift */,
@@ -17775,6 +17778,7 @@
 				4BB120266A62B7D4CB1057A7 /* TextViewUndoRegistrationLifetime.swift in Sources */,
 				F50030050000000000000001 /* TitlebarAccessoryContainerView.swift in Sources */,
 					F50030060000000000000001 /* TitlebarAccessoryHostingView.swift in Sources */,
+				EA2626DD200478B5F35681DD /* TitlebarButtonLayout.swift in Sources */,
 					C4160A060000000000000001 /* TitlebarChromeGeometryReporting.swift in Sources */,
 					F50030020000000000000001 /* TitlebarInteractiveControlModifier.swift in Sources */,
 				C4160A070000000000000001 /* TitlebarLayoutDebugWindow.swift in Sources */,
