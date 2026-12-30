@@ -444,16 +444,6 @@ function header() {
     Spacer(),
     modeButton("sessions", "terminal", "tmux sessions"),
     modeButton("docs", "doc.text", "Docs: pages your agents published"),
-    Image("text.bubble")
-      .font(fs(11))
-      .color(() => (feed()?.convo ? "accent" : "secondary"))
-      .padding(3)
-      .background(() => (feed()?.convo ? "#5A8DEE26" : null))
-      .cornerRadius(4)
-      .cursor("pointer")
-      .fixedSize()
-      .help("Conversation view for every pane (again: back to the terminals)")
-      .onTap(() => send("convo:all")),
     Image("arrow.clockwise").font(fs(11)).secondary().cursor("pointer").fixedSize()
       .help("Refresh: reload the session tree now and re-sync the panes")
       .onTap(() => send("refresh")),
