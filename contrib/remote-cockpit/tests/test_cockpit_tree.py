@@ -1736,6 +1736,18 @@ class ConversationMode(Base):
             self.forwards.append(argv)
             return Done(0 if self.forward_ok else 1)
         self.ck.run_ssh = run_ssh
+        self.shown = set()  # surfaces the fake app shows a conversation on
+        base_rpc = self.ck.cmux_rpc_json
+
+        def rpc_json(method, params, timeout=5):
+            if method != "surface.conversation.set":
+                return base_rpc(method, params, timeout)
+            self.rpc.append((method, params))
+            sid, state = params["surface_id"], params["state"]
+            on = (sid not in self.shown) if state == "toggle" else state == "on"
+            (self.shown.add if on else self.shown.discard)(sid)
+            return {"surface_id": sid, "conversation": on}
+        self.ck.cmux_rpc_json = rpc_json
 
     def convo_calls(self):
         return [p for m, p in self.rpc if m == "surface.conversation.set"]
@@ -1746,13 +1758,14 @@ class ConversationMode(Base):
         self.assertIn("-O", fwd)
         self.assertEqual(fwd[fwd.index("-L") + 1], "127.0.0.1:8790:127.0.0.1:8790")
         self.assertEqual(self.convo_calls()[-1], {
-            "surface_id": "S-A", "state": "on", "base_url": "http://127.0.0.1:8790",
+            "surface_id": "S-A", "state": "toggle", "base_url": "http://127.0.0.1:8790",
             "origin": "https://tunnel.example", "session": "alpha"})
 
     def test_toggle_again_turns_it_off(self):
         self.ck.toggle_conversation("h", "t", "A")
-        self.assertTrue(self.ck.toggle_conversation("h", "t", "A"))
-        self.assertEqual(self.convo_calls()[-1], {"surface_id": "S-A", "state": "off"})
+        self.ck.toggle_conversation("h", "t", "A")
+        self.assertEqual(self.shown, set())
+        self.assertFalse(self.ck.conversation_mark("h", "t", "A"))
 
     def test_no_config_or_failed_forward_does_nothing(self):
         (self.ck.CONFIG_ROOT / "conversation.json").unlink()
@@ -1780,8 +1793,7 @@ class ConversationMode(Base):
         self.ck.assign("h", "t", "A", "gamma")
         self.assertEqual(len(self.convo_calls()), 1)
         self.ck.toggle_conversation("h", "t", "A")
-        self.assertEqual(self.convo_calls()[-1]["state"], "on")
-        self.assertEqual(self.convo_calls()[-1]["surface_id"], "S-A2")
+        self.assertEqual(self.shown, {"S-A", "S-A2"})
 
     def test_all_turns_every_pane_on_then_off(self):
         self.assertTrue(self.ck.toggle_all_conversations("h", "t"))
@@ -1805,3 +1817,10 @@ class ConversationMode(Base):
         self.ck.save_state("h", "t", st)
         self.ck.toggle_all_conversations("h", "t")
         self.assertEqual([p["surface_id"] for p in self.convo_calls()], ["S-A"])
+
+    def test_closing_the_view_in_the_app_does_not_cost_a_click(self):
+        self.ck.toggle_conversation("h", "t", "A")
+        self.shown.discard("S-A")  # the view's own Terminal button
+        self.ck.toggle_conversation("h", "t", "A")
+        self.assertEqual(self.shown, {"S-A"})
+        self.assertTrue(self.ck.conversation_mark("h", "t", "A"))
