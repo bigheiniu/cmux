@@ -1741,6 +1741,26 @@ def toggle_conversation(host, tab, leaf):
     return set_conversation(host, tab, leaf, not conversation_mark(host, tab, leaf))
 
 
+def conversation_leaves(host, tab):
+    """Panes that can show a conversation: they hold a session and have a surface."""
+    st, rt = load_state(host, tab), runtime_dir(host, tab)
+    return [l for l in leaves(st["tree"]) if st["sessions"].get(l) and leaf_surface(rt, l)]
+
+
+def any_conversation(host, tab):
+    return any(conversation_mark(host, tab, l) for l in leaves(load_state(host, tab)["tree"]))
+
+
+def toggle_all_conversations(host, tab):
+    """Header button: every pane to Conversation mode, or (when all already are) back to Terminal."""
+    eligible = conversation_leaves(host, tab)
+    if not eligible:
+        return False
+    on = any(not conversation_mark(host, tab, l) for l in eligible)
+    done = [set_conversation(host, tab, l, on) for l in eligible if bool(conversation_mark(host, tab, l)) != on]
+    return all(done)
+
+
 def focus_leaf(host, tab, leaf):
     surface = leaf_surface(runtime_dir(host, tab), leaf)
     if surface:
@@ -3277,7 +3297,13 @@ def cmd_feeder(a):
             if surface and len(order) > 1:
                 cmux_rpc("pane.zoom", {"surface_id": surface, "state": "toggle"})
                 focus_leaf(host, tab, arg)
-        elif verb == "convo":  # convo[:<leaf>]: Terminal <-> Conversation for the focused (or given) pane
+        elif verb == "convo" and arg == "all":  # header button: every pane at once
+            toggle_all_conversations(host, tab)
+        elif verb == "convo":  # convo[:<leaf>]: pane tab bar button / shortcut, this pane only
+            if arg not in order:
+                reconcile(host, tab)  # the pane you clicked in is the active one
+                st = load_state(host, tab)
+                order = leaves(st["tree"])
             leaf = arg if arg in order else st.get("active")
             if leaf in order:
                 toggle_conversation(host, tab, leaf)
@@ -3512,6 +3538,7 @@ def cmd_feeder(a):
             "error": "" if tree.online() else tree.error,
             "sketch": sketch(st["tree"]), "active": st["active"],
             "regroup": regroup_state.get("text", ""),
+            "convo": any_conversation(host, tab),
             "find": ({k: find_state.get(k) for k in ("query", "kind", "running", "text", "matches")}
                      if find_state else None),
             "latency": link["ms"], "reconnects": max(0, tree.reconnects + stats.reconnects),
