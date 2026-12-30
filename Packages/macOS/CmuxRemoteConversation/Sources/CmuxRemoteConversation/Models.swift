@@ -30,6 +30,11 @@ struct Turn: Equatable, Sendable, Decodable, Identifiable {
     var ts: Double?
     var dim: Bool
     var via: String?
+    /// The server's parse of the reply's [next] blocks (bmux-mobile `turn.next`), when it sent one.
+    var next: NextSteps.Result?
+
+    /// The [next] parse to show: the server's, else our own (an older server).
+    var nextBlock: NextSteps.Result { next ?? NextSteps.parse(text) }
 
     init(id: String, role: Role, text: String, ts: Double?, dim: Bool, via: String?) {
         self.id = id
@@ -40,7 +45,7 @@ struct Turn: Equatable, Sendable, Decodable, Identifiable {
         self.via = via
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, ts, dim, via }
+    private enum CodingKeys: String, CodingKey { case id, role, text, ts, dim, via, next }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -56,6 +61,7 @@ struct Turn: Equatable, Sendable, Decodable, Identifiable {
         ts = try? c.decodeIfPresent(Double.self, forKey: .ts)
         dim = (try? c.decodeIfPresent(Bool.self, forKey: .dim)) ?? false
         via = try? c.decodeIfPresent(String.self, forKey: .via)
+        next = (try? c.decodeIfPresent(NextSteps.Result.self, forKey: .next)) ?? nil
     }
 }
 

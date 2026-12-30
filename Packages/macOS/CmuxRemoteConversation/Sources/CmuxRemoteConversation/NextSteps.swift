@@ -7,7 +7,7 @@ import Foundation
 /// only one at the very end gives options. The closing tag is sometimes left
 /// off. Code fences are left alone. At most four options.
 public enum NextSteps {
-    public struct Result: Equatable, Sendable {
+    public struct Result: Equatable, Sendable, Decodable {
         public var text: String
         public var options: [String]
     }
@@ -16,6 +16,7 @@ public enum NextSteps {
     private static let fenceLine = Pattern.make(#"^\s*(```|~~~)"#)
     private static let openTag = Pattern.make(#"^\[next\][ \t]*$"#)
     private static let closeTag = Pattern.make(#"^\[/next\]\s*$"#)
+    private static let anyTag = Pattern.make(#"^\[(/)?next\][ \t]*$"#)
     private static let blankRun = Pattern.make(#"\n{3,}"#)
 
     public static func parse(_ text: String) -> Result {
@@ -29,9 +30,14 @@ public enum NextSteps {
             let line = lines[i]
             if Pattern.test(fenceLine, line) { fence.toggle() }
             if !fence, Pattern.test(openTag, line) {
+                // Between the two tags every line is an option, list marker or not;
+                // without a closing tag only list lines are.
+                var end = i + 1
+                while end < lines.count, end - i <= 12, !Pattern.test(anyTag, lines[end]) { end += 1 }
+                let closed = end < lines.count && Pattern.test(closeTag, lines[end])
                 var j = i + 1
                 var picked: [String] = []
-                while j < lines.count, Pattern.test(item, lines[j]) || lines[j].isBlank {
+                while j < lines.count, closed ? j < end : (Pattern.test(item, lines[j]) || lines[j].isBlank) {
                     if !lines[j].isBlank { picked.append(Pattern.replace(item, in: lines[j], with: "").trimmed) }
                     j += 1
                 }
@@ -74,6 +80,6 @@ enum NextCardRule {
     static func options(turns: [Turn], state: String, hasPending: Bool) -> [String] {
         guard state != "working", !hasPending,
               let talk = newestTalk(turns), talk.role == .assistant else { return [] }
-        return NextSteps.parse(talk.text).options
+        return talk.nextBlock.options
     }
 }

@@ -40,7 +40,7 @@ struct DisplayTurn: Equatable, Identifiable, Sendable {
             blocks = []
         case .assistant:
             kind = .agent
-            plain = NextSteps.parse(turn.text).text
+            plain = turn.nextBlock.text
             blocks = MarkdownBlocks.parse(plain).map(Self.block)
         case .tools, .system, .other:
             kind = .note
