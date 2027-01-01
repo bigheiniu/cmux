@@ -38,4 +38,13 @@ struct ComposerPolicyTests {
         #expect(ComposerPolicy.keepsDraft(after: .failed(reason: "x", retryable: true)))
         #expect(!ComposerPolicy.keepsDraft(after: .maybe))
     }
+
+    @Test("The same text again within a few seconds is a repeat, not a new message")
+    func repeats() {
+        let last = ComposerPolicy.Submitted(text: "hi", at: 100)
+        #expect(ComposerPolicy.isRepeat("hi", last: last, now: 102))
+        #expect(!ComposerPolicy.isRepeat("hi", last: last, now: 100 + ComposerPolicy.repeatWindow + 1))
+        #expect(!ComposerPolicy.isRepeat("other", last: last, now: 101))
+        #expect(!ComposerPolicy.isRepeat("hi", last: nil, now: 101))
+    }
 }
