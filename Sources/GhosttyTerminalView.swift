@@ -11480,9 +11480,12 @@ final class GhosttySurfaceScrollView: NSView {
     override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        // `point` is in the superview's coordinates; the overlay's hitTest wants
+        // ours (its superview's). Reading it as ours sent clicks and scrolls
+        // over one pane to another pane's conversation view.
         if let overlay = conversationOverlayView,
            overlay.superview === self,
-           let hit = overlay.hitTest(convert(point, to: overlay)) {
+           let hit = overlay.hitTest(superview.map { convert(point, from: $0) } ?? point) {
             return hit
         }
         if let overlay = cloudTerminalReconnectOverlayView,
