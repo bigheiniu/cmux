@@ -12433,6 +12433,13 @@ final class GhosttySurfaceScrollView: NSView {
 
     var isConversationOverlayVisible: Bool { conversationOverlayView != nil }
 
+    /// A click in the conversation view focuses its pane like a click in the terminal would.
+    func focusPaneFromConversationPointer() {
+        guard surfaceView.terminalSurface != nil else { return }
+        surfaceView.activateContainerFocusFromPointerDown()
+        clearReparentFocusSuppressionForPointerFocus()
+    }
+
     private func focusConversationOverlay(_ overlay: NSView, in window: NSWindow) {
         if let responder = window.firstResponder as? NSView,
            responder === overlay || responder.isDescendant(of: overlay) {
@@ -13762,6 +13769,12 @@ final class GhosttySurfaceScrollView: NSView {
     }
 
     func responderMatchesPreferredKeyboardFocus(_ responder: NSResponder) -> Bool {
+        // Conversation mode: the view over the terminal owns the keyboard, so
+        // key repair must not pull keys back into the hidden terminal.
+        if let conversationOverlayView {
+            guard let view = resolvedKeyboardFocusOwnerView(for: responder) else { return false }
+            return view === conversationOverlayView || view.isDescendant(of: conversationOverlayView)
+        }
         switch preferredPanelFocusIntentForActivation() {
         case .surface:
             guard let view = resolvedKeyboardFocusOwnerView(for: responder) else { return false }

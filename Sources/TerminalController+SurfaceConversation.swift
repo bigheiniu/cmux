@@ -8,6 +8,10 @@ import SwiftUI
 final class TerminalConversationOverlayView: NSView {
     let target: TerminalConversationRequest.Target
     private var hosting: NSView?
+    /// Called on every mouse-down inside the overlay: the terminal under it
+    /// never sees the click, so the pane would not become the focused one.
+    var onPointerDown: (@MainActor () -> Void)?
+    private var mouseMonitor: Any?
 
     init(target: TerminalConversationRequest.Target, onOpenTerminal: @escaping @MainActor () -> Void) {
         self.target = target
@@ -39,14 +43,31 @@ final class TerminalConversationOverlayView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     /// SwiftUI focus (Option+Up/Down in the scroll view) needs the hosting
-    /// view itself to be first responder, so focus is handed straight to it.
+    /// view itself to be first responder, so focus is handed straight to it,
+    /// unless a click moved it into the view (the message box) meanwhile.
     override func becomeFirstResponder() -> Bool {
         guard let hosting, let window else { return true }
-        DispatchQueue.main.async { [weak window, weak hosting] in
-            guard let window, let hosting, hosting.window === window else { return }
+        DispatchQueue.main.async { [weak self, weak window, weak hosting] in
+            guard let self, let window, let hosting, hosting.window === window,
+                  window.firstResponder === self else { return }
             window.makeFirstResponder(hosting)
         }
         return true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+        mouseMonitor = nil
+        guard window != nil else { return }
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window, event.window === window, !self.isHiddenOrHasHiddenAncestor,
+                      self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return }
+                self.onPointerDown?()
+            }
+            return event
+        }
     }
 }
 
@@ -83,6 +104,7 @@ extension TerminalController {
                     let overlay = TerminalConversationOverlayView(target: target) { [weak hosted] in
                         hosted?.setConversationOverlay(nil)
                     }
+                    overlay.onPointerDown = { [weak hosted] in hosted?.focusPaneFromConversationPointer() }
                     hosted.setConversationOverlay(overlay)
                 }
             }
