@@ -9,21 +9,23 @@ struct TurnRow: View, Equatable {
         switch turn.kind {
         case .mine:
             HStack {
-                Spacer(minLength: 60)
+                Spacer(minLength: 80)
                 Text(turn.plain)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.accentColor.opacity(turn.dim ? 0.10 : 0.22))
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.accentColor.opacity(turn.dim ? 0.07 : 0.14))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: highlighted ? 2 : 0)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.accentColor.opacity(0.8), lineWidth: highlighted ? 2 : 0)
                     )
                     .foregroundStyle(turn.dim ? .secondary : .primary)
             }
+            .padding(.vertical, 2)
         case .agent:
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(turn.blocks.enumerated()), id: \.offset) { _, block in
@@ -31,13 +33,17 @@ struct TurnRow: View, Equatable {
                 }
             }
             .textSelection(.enabled)
+            .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
         case .note:
-            Text(turn.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Label {
+                Text(turn.plain).lineLimit(1)
+            } icon: {
+                Image(systemName: "wrench.and.screwdriver").imageScale(.small)
+            }
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -70,7 +76,8 @@ struct BlockView: View {
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(10)
             }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
         case .table(let header, let rows):
             TableBlock(header: header, rows: rows)
         }
@@ -100,7 +107,8 @@ struct TableBlock: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.025)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.10)))
     }
 
     private func cell(_ row: [AttributedString], _ c: Int) -> some View {

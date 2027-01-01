@@ -24,6 +24,19 @@ enum ComposerPolicy {
         return .send(text)
     }
 
+    struct Submitted: Equatable {
+        let text: String
+        let at: TimeInterval
+    }
+
+    /// A second Return right after a send (the box did not clear yet) must not send it again.
+    static let repeatWindow: TimeInterval = 5
+
+    static func isRepeat(_ text: String, last: Submitted?, now: TimeInterval) -> Bool {
+        guard let last else { return false }
+        return last.text == text && now - last.at < repeatWindow
+    }
+
     /// Keep the draft only when nothing reached Claude; after a maybe the text
     /// may already sit in its input, and a refill invites sending it twice.
     static func keepsDraft(after outcome: SendOutcome) -> Bool {

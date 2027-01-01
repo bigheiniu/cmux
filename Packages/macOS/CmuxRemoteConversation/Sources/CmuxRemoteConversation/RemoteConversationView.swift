@@ -15,6 +15,7 @@ public struct RemoteConversationView: View {
     @FocusState private var focused: Bool
     @FocusState private var composerFocused: Bool
     @State private var draft = ""
+    @State private var lastSubmitted: ComposerPolicy.Submitted?
 
     private static let bottomID = "remoteConversation.bottom"
 
@@ -28,14 +29,15 @@ public struct RemoteConversationView: View {
         let model = model
         VStack(spacing: 0) {
             header
-            Divider()
+                .background(.bar)
+                .overlay(alignment: .bottom) { Divider().opacity(0.6) }
             if model.state == "waiting", model.hasPending {
                 PendingBanner(pending: model.pending, onOpenTerminal: { onOpenTerminal() })
                 Divider()
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         if model.canLoadEarlier {
                             Button(L.loadEarlier) {
                                 let anchor = model.turns.first?.id
@@ -70,8 +72,9 @@ public struct RemoteConversationView: View {
                         statusLine
                         Color.clear.frame(height: 1).id(Self.bottomID)
                     }
-                    .padding(16)
-                    .frame(maxWidth: 900)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
                 .focusable()
@@ -105,9 +108,9 @@ public struct RemoteConversationView: View {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) }
                 }
             }
-            Divider()
             composer
         }
+        .background(Color(nsColor: .textBackgroundColor))
         .environment(\.openURL, OpenURLAction { url in
             guard LinkPolicy.allows(url) else { return .discarded }
             NSWorkspace.shared.open(url)
@@ -148,10 +151,12 @@ public struct RemoteConversationView: View {
 
     private var composer: some View {
         let check = composerCheck
-        return VStack(alignment: .leading, spacing: 4) {
+        let canSend = isSendable(check) && model.sendState != .sending
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(L.messagePlaceholder, text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
+                    .font(.body)
                     .lineLimit(1...10)
                     .focused($composerFocused)
                     .onSubmit { submit() }
@@ -160,13 +165,31 @@ public struct RemoteConversationView: View {
                         jumpRequest = press.key == .upArrow ? .up : .down
                         return .handled
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
-                Button(L.send) { submit() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!isSendable(check) || model.sendState == .sending)
+                    .padding(.vertical, 6)
+                Button { submit() } label: {
+                    Image(systemName: model.sendState == .sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
+                        .font(.system(size: 24))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canSend)
+                .help(L.send)
+                .accessibilityLabel(L.send)
             }
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: .black.opacity(0.08), radius: 6, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(composerFocused ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.10))
+            )
             switch check {
             case .needsTerminal(.slashCommand):
                 hint(L.slashInTerminal, terminal: true)
@@ -178,9 +201,10 @@ public struct RemoteConversationView: View {
                 EmptyView()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 900)
+        .padding(.horizontal, 24)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+        .frame(maxWidth: 860)
         .frame(maxWidth: .infinity)
     }
 
@@ -200,8 +224,17 @@ public struct RemoteConversationView: View {
 
     private func submit() {
         guard case .send(let text) = composerCheck, model.sendState != .sending else { return }
+        let now = Date().timeIntervalSince1970
+        guard !ComposerPolicy.isRepeat(text, last: lastSubmitted, now: now) else {
+            draft = ""
+            return
+        }
+        lastSubmitted = .init(text: text, at: now)
         let sent = draft
         draft = ""
+        // AppKit's field editor (and an input method committing its text) can
+        // write the old text back after Return; clear again once it settles.
+        DispatchQueue.main.async { if draft == sent { draft = "" } }
         followBottom = true
         currentMine = nil
         Task {
@@ -213,9 +246,16 @@ public struct RemoteConversationView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Circle().fill(stateColor).frame(width: 8, height: 8)
             Text(target.sessionName).font(.headline).lineLimit(1)
-            Text(stateLabel).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(stateColor).frame(width: 6, height: 6)
+                Text(stateLabel)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(stateColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(stateColor.opacity(0.12)))
             Spacer()
             Menu {
                 let mine = model.turns.filter { $0.kind == .mine && !$0.dim }.suffix(10).reversed()
@@ -236,11 +276,15 @@ public struct RemoteConversationView: View {
                 Image(systemName: "arrow.down.to.line")
             }
             .help(L.latest)
-            Button(L.terminal) { onOpenTerminal() }
-                .help(L.terminalHelp)
+            Divider().frame(height: 16)
+            Button { onOpenTerminal() } label: {
+                Label(L.terminal, systemImage: "apple.terminal")
+            }
+            .help(L.terminalHelp)
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
 
