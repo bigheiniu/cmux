@@ -197,3 +197,58 @@ struct PendingBanner: View {
         .background(Color.orange.opacity(0.12))
     }
 }
+
+/// A message just sent, greyed until the transcript shows it.
+struct EchoRow: View {
+    let echo: PendingEcho.Item
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            HStack {
+                Spacer(minLength: 80)
+                Text(echo.text)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.07))
+                    )
+                    .foregroundStyle(.secondary)
+            }
+            Label(echo.queued ? L.queued : L.sending, systemImage: "clock")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Follows the bottom while the reader is there and stops when they scroll up
+/// (macOS 15+; content growth alone never changes it).
+struct FollowBottomTracker: ViewModifier {
+    @Binding var followBottom: Bool
+    @Binding var newCount: Int
+
+    private struct Geo: Equatable {
+        var offset: CGFloat
+        var content: CGFloat
+        var container: CGFloat
+        var fromBottom: CGFloat { content - (offset + container) }
+    }
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: Geo.self) { g in
+                Geo(offset: g.contentOffset.y, content: g.contentSize.height, container: g.containerSize.height)
+            } action: { old, new in
+                guard old.content == new.content, old.container == new.container else { return }
+                let atBottom = new.fromBottom < 40
+                if atBottom != followBottom { followBottom = atBottom }
+                if atBottom { newCount = 0 }
+            }
+        } else {
+            content
+        }
+    }
+}

@@ -29,6 +29,10 @@ final class RemoteConversationModel {
     private(set) var sendState: SendState = .idle
     /// Bumped whenever the newest turn changes, so the view can follow the bottom.
     private(set) var tailRevision = 0
+    /// Messages sent but not yet in the transcript.
+    private(set) var echoes: [PendingEcho.Item] = []
+    /// When the last poll succeeded (seconds since 1970), for the offline banner.
+    private(set) var lastUpdate: TimeInterval?
     var selected: Set<Int> = []
 
     @ObservationIgnored private var client: RemoteConversationClient
@@ -64,6 +68,8 @@ final class RemoteConversationModel {
         selected = []
         sendState = .idle
         status = .loading
+        echoes = []
+        lastUpdate = nil
     }
 
     /// Polls every two seconds until the task is cancelled.
@@ -80,6 +86,7 @@ final class RemoteConversationModel {
             let page = try await client.conversation(key: key)
             apply(page)
             status = .live
+            lastUpdate = Date().timeIntervalSince1970
         } catch {
             handle(error)
         }
@@ -129,8 +136,23 @@ final class RemoteConversationModel {
         sendState = .sending
         let outcome = await client.send(key: key, text: text)
         sendState = .done(outcome)
-        if case .sent = outcome { selected = [] }
-        if case .maybe = outcome { selected = [] }
+        let now = Date().timeIntervalSince1970
+        switch outcome {
+        case .sent(let queued, _):
+            selected = []
+            echoes.append(.init(text: text, at: now, queued: queued))
+        case .maybe:
+            selected = []
+        case .failed, .signInExpired:
+            break
+        }
+        await refresh()
+    }
+
+    /// Stop button: Escape interrupts Claude.
+    func stop() async {
+        guard let key else { return }
+        _ = await client.sendKey(key: key, name: "Escape")
         await refresh()
     }
 
@@ -163,6 +185,8 @@ final class RemoteConversationModel {
         recentCursor = page.cursor
         if older.isEmpty { canLoadEarlier = page.cursor != nil }
         rebuild()
+        let reconciled = PendingEcho.reconcile(echoes, turns: older + recent, now: Date().timeIntervalSince1970)
+        if reconciled != echoes { echoes = reconciled }
         let options = NextCardRule.options(turns: older + recent, state: page.state, hasPending: page.hasPending)
         let talkID = NextCardRule.newestTalk(older + recent)?.id
         if talkID != nextTurnID || options != nextOptions {

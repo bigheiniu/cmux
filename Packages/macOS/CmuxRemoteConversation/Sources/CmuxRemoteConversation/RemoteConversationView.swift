@@ -9,7 +9,9 @@ import SwiftUI
 public struct RemoteConversationView: View {
     private let target: RemoteConversationTarget
     private let onOpenTerminal: @MainActor () -> Void
+    private let focus: RemoteConversationFocus?
     @State private var model: RemoteConversationModel
+    @State private var newCount = 0
     @State private var currentMine: String?
     @State private var followBottom = true
     @FocusState private var focused: Bool
@@ -19,8 +21,13 @@ public struct RemoteConversationView: View {
 
     private static let bottomID = "remoteConversation.bottom"
 
-    public init(target: RemoteConversationTarget, onOpenTerminal: @escaping @MainActor () -> Void) {
+    public init(
+        target: RemoteConversationTarget,
+        focus: RemoteConversationFocus? = nil,
+        onOpenTerminal: @escaping @MainActor () -> Void
+    ) {
         self.target = target
+        self.focus = focus
         self.onOpenTerminal = onOpenTerminal
         _model = State(initialValue: RemoteConversationModel(target: target))
     }
@@ -50,8 +57,12 @@ public struct RemoteConversationView: View {
                             .disabled(model.loadingEarlier)
                             .frame(maxWidth: .infinity)
                         }
+                        offlineBanner
                         ForEach(model.turns) { turn in
                             TurnRow(turn: turn, highlighted: turn.id == currentMine).equatable().id(turn.id)
+                        }
+                        ForEach(model.echoes) { echo in
+                            EchoRow(echo: echo)
                         }
                         if !model.nextOptions.isEmpty {
                             NextCard(
@@ -93,7 +104,27 @@ public struct RemoteConversationView: View {
                     return .handled
                 }
                 .onChange(of: model.tailRevision) {
+                    if followBottom { proxy.scrollTo(Self.bottomID, anchor: .bottom) } else { newCount += 1 }
+                }
+                .onChange(of: model.echoes.count) {
                     if followBottom { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                }
+                .modifier(FollowBottomTracker(followBottom: $followBottom, newCount: $newCount))
+                .overlay(alignment: .bottomTrailing) {
+                    if !followBottom {
+                        Button { jump(.latest, proxy: proxy) } label: {
+                            Label(newCount > 0 ? L.newMessages(newCount) : L.latest, systemImage: "arrow.down")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(.regularMaterial))
+                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+                                .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(16)
+                        .transition(.opacity)
+                    }
                 }
                 .onChange(of: jumpRequest) {
                     guard let request = jumpRequest else { return }
@@ -111,6 +142,8 @@ public struct RemoteConversationView: View {
             composer
         }
         .background(Color(nsColor: .textBackgroundColor))
+        .opacity(focus?.isActive == false ? 0.6 : 1)
+        .animation(.easeOut(duration: 0.15), value: focus?.isActive)
         .environment(\.openURL, OpenURLAction { url in
             guard LinkPolicy.allows(url) else { return .discarded }
             NSWorkspace.shared.open(url)
@@ -140,8 +173,29 @@ public struct RemoteConversationView: View {
         }
         currentMine = target
         followBottom = target == nil
+        if target == nil { newCount = 0 }
         withAnimation(.easeOut(duration: 0.2)) {
             if let target { proxy.scrollTo(target, anchor: .top) } else { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        }
+    }
+
+    @ViewBuilder private var offlineBanner: some View {
+        if !model.turns.isEmpty, model.status != .live, model.status != .loading {
+            TimelineView(.periodic(from: .now, by: 2)) { context in
+                if ConnectionBanner.isStale(lastUpdate: model.lastUpdate, now: context.date.timeIntervalSince1970),
+                   let last = model.lastUpdate {
+                    Label(
+                        L.offline(Date(timeIntervalSince1970: last).formatted(date: .omitted, time: .standard)),
+                        systemImage: "wifi.exclamationmark"
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.orange.opacity(0.12)))
+                    .frame(maxWidth: .infinity)
+                }
+            }
         }
     }
 
@@ -166,17 +220,29 @@ public struct RemoteConversationView: View {
                         return .handled
                     }
                     .padding(.vertical, 6)
-                Button { submit() } label: {
-                    Image(systemName: model.sendState == .sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 24))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                if ComposerPolicy.showsStop(state: model.state, draft: draft) {
+                    Button { Task { await model.stop() } } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 24))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Color.primary.opacity(0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L.stop)
+                    .accessibilityLabel(L.stop)
+                } else {
+                    Button { submit() } label: {
+                        Image(systemName: model.sendState == .sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
+                            .font(.system(size: 24))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSend)
+                    .help(L.send)
+                    .accessibilityLabel(L.send)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!canSend)
-                .help(L.send)
-                .accessibilityLabel(L.send)
             }
             .padding(.leading, 14)
             .padding(.trailing, 6)

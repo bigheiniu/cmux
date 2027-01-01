@@ -75,6 +75,18 @@ struct RemoteConversationClient: Sendable {
         }
     }
 
+    /// `POST /api/s/{key}/key`: one allowed key (Escape stops Claude).
+    func sendKey(key: String, name: String) async -> Bool {
+        var req = URLRequest(url: Self.url(target, path: ["api", "s", key, "key"]))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(target.origin, forHTTPHeaderField: "Origin")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["key": name, "confirm": false] as [String: Any])
+        guard let (_, response) = try? await session.data(for: req), let http = response as? HTTPURLResponse else { return false }
+        return http.statusCode == 200
+    }
+
     private func get(_ url: URL) async throws -> Data {
         let data: Data
         let response: URLResponse
