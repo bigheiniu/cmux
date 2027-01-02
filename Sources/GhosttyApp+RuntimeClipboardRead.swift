@@ -272,11 +272,34 @@ extension GhosttyApp {
                     return
                 }
 
+                // A remote upload can take seconds. Unless turned off, finish
+                // the paste empty now so keys typed meanwhile reach the
+                // terminal, and type the remote path at the cursor afterwards.
+                let finishPaste: (String) -> Void
+                if TerminalImageUploadInputPolicy.releasesInput(
+                    for: plan,
+                    keepsTyping: TerminalImageUploadInputPolicy.keepsTyping()
+                ) {
+                    completeClipboardRequestOnMain(with: "")
+                    let originSurfaceId = requestTerminalSurface.id
+                    finishPaste = { [weak requestSurfaceView] text in
+                        guard !text.isEmpty else { return }
+                        Task { @MainActor in
+                            requestSurfaceView?.deliverUploadResultText(
+                                text,
+                                originSurfaceId: originSurfaceId
+                            )
+                        }
+                    }
+                } else {
+                    finishPaste = { completeClipboardRequest(with: $0) }
+                }
+
                 let indicatorView = requestTerminalSurface.hostedView
                 indicatorView.beginImageTransferIndicator(
                     for: operation,
                     onCancel: {
-                        completeClipboardRequest(with: "")
+                        finishPaste("")
                     }
                 )
                 overflowCleanup = {
@@ -289,7 +312,7 @@ extension GhosttyApp {
                     callbackContext: callbackContext,
                     surfaceIdentity: requestSurfaceIdentity,
                     indicatorView: indicatorView,
-                    completeClipboardRequest: completeClipboardRequest
+                    completeClipboardRequest: finishPaste
                 )
 
                 if !handledByCustomUpload {
@@ -348,7 +371,7 @@ extension GhosttyApp {
                                     for: operation
                                 )
                             }
-                            completeClipboardRequest(with: text)
+                            finishPaste(text)
                         },
                         onFailure: { error in
                             // Report the failure whether or not this is still the surface
@@ -384,7 +407,7 @@ extension GhosttyApp {
                                 )
 #endif
                             }
-                            completeClipboardRequest(with: "")
+                            finishPaste("")
                         }
                     )
                 }

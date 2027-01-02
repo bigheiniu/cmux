@@ -10,10 +10,11 @@ enum TerminalImageUploadInputPolicy {
     static let defaultsKey = "terminal.imageUploadKeepsTyping"
 
     static func keepsTyping(defaults: UserDefaults = .standard) -> Bool {
-        false
+        defaults.object(forKey: defaultsKey) as? Bool ?? true
     }
 
     static func releasesInput(for plan: TerminalImageTransferPlan, keepsTyping: Bool) -> Bool {
-        false
+        guard keepsTyping, case .uploadFiles = plan else { return false }
+        return true
     }
 }
