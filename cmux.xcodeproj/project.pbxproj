@@ -4155,6 +4155,8 @@
 		B88351000000000000000005 /* TerminalImageTransferPreparedContent+Cleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B88351000000000000000006 /* TerminalImageTransferPreparedContent+Cleanup.swift */; };
 		B88357000000000000000007 /* TerminalImageTransferPreparedContent+DebugDescription.swift in Sources */ = {isa = PBXBuildFile; fileRef = B88357000000000000000008 /* TerminalImageTransferPreparedContent+DebugDescription.swift */; };
 		124760000000000000000008 /* TerminalImageTransferTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124770000000000000000008 /* TerminalImageTransferTarget.swift */; };
+		8F4A0357F426223C9C15D0C2 /* TerminalImageUploadInputPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23B01ACC101F772207D5FF6 /* TerminalImageUploadInputPolicy.swift */; };
+		F38D34358E22E1AE79BBD6C3 /* TerminalImageUploadInputPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0F185B305D1A0C969CCE1D /* TerminalImageUploadInputPolicyTests.swift */; };
 		D12797000000000000000002 /* TerminalLightAppearanceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12797000000000000000001 /* TerminalLightAppearanceUITests.swift */; };
 		ABD7206D9502012144363BA9 /* TerminalLinkHoverFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9BA974EDF5E16A75B25C387 /* TerminalLinkHoverFilter.swift */; };
 		C85390030000000000000001 /* TerminalLinkLocationAndDockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C85390030000000000000002 /* TerminalLinkLocationAndDockTests.swift */; };
@@ -8858,6 +8860,8 @@
 		B88351000000000000000006 /* TerminalImageTransferPreparedContent+Cleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalImageTransferPreparedContent+Cleanup.swift"; sourceTree = "<group>"; };
 		B88357000000000000000008 /* TerminalImageTransferPreparedContent+DebugDescription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalImageTransferPreparedContent+DebugDescription.swift"; sourceTree = "<group>"; };
 		124770000000000000000008 /* TerminalImageTransferTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/TerminalImageTransferTarget.swift"; sourceTree = SOURCE_ROOT; };
+		C23B01ACC101F772207D5FF6 /* TerminalImageUploadInputPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalImageUploadInputPolicy.swift; sourceTree = "<group>"; };
+		BD0F185B305D1A0C969CCE1D /* TerminalImageUploadInputPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TerminalImageUploadInputPolicyTests.swift"; sourceTree = "<group>"; };
 		D12797000000000000000001 /* TerminalLightAppearanceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLightAppearanceUITests.swift; sourceTree = "<group>"; };
 		A9BA974EDF5E16A75B25C387 /* TerminalLinkHoverFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLinkHoverFilter.swift; sourceTree = "<group>"; };
 		C85390030000000000000002 /* TerminalLinkLocationAndDockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLinkLocationAndDockTests.swift; sourceTree = "<group>"; };
@@ -12506,6 +12510,7 @@
 				CEF525A2F99C76B6481C75E2 /* TitlebarButtonLayout.swift */,
 				8B4D5C4A4B43D5DE33E02A9E /* TerminalController+SurfaceConversation.swift */,
 				232874CFEECDCE45B9E10BB3 /* TerminalConversationRequest.swift */,
+				C23B01ACC101F772207D5FF6 /* TerminalImageUploadInputPolicy.swift */,
 				5DB2C0F56EEC1C642E365BCF /* TerminalController+PaletteItems.swift */,
 				C57B00040000000000000016 /* CustomStatusBarView.swift */,
 				CC0033E15A1B2C3D4E5F0004 /* TerminalController+CommentsCommands.swift */,
@@ -14430,6 +14435,7 @@
 				2780A0BEE0DC1847C16CB21A /* CustomSidebarPopupTests.swift */,
 				C7FACEB5CD8E96328860B435 /* TerminalConversationRequestTests.swift */,
 				2520636D28F90686B9C775E5 /* TitlebarButtonLayoutTests.swift */,
+				BD0F185B305D1A0C969CCE1D /* TerminalImageUploadInputPolicyTests.swift */,
 			);
 			path = cmuxTests;
 			sourceTree = "<group>";
@@ -17599,6 +17605,7 @@
 				C7A505000000000000000002 /* TerminalControllerTopSupport.swift in Sources */,
 				C7A50B000000000000000002 /* TerminalControllerV2ParamParsingSupport.swift in Sources */,
 				E8EE1D684D24C050198A9E12 /* TerminalConversationRequest.swift in Sources */,
+				8F4A0357F426223C9C15D0C2 /* TerminalImageUploadInputPolicy.swift in Sources */,
 				C0DE7C0A0000000000000001 /* TerminalCopyAction.swift in Sources */,
 				C7A1A8B7E267C7B0D02B6BD3 /* TerminalCopyConfirmationView.swift in Sources */,
 				EC010B01 /* TerminalCustomUploadRunner.swift in Sources */,
@@ -19676,6 +19683,7 @@
 				B12715000000000000000005 /* TerminalImageTransferConcurrencyTests+RepeatedPastes.swift in Sources */,
 				B8835A000000000000000005 /* TerminalImageTransferConcurrencyTests+Timeouts.swift in Sources */,
 				B88350000000000000000001 /* TerminalImageTransferConcurrencyTests.swift in Sources */,
+				F38D34358E22E1AE79BBD6C3 /* TerminalImageUploadInputPolicyTests.swift in Sources */,
 				C85390030000000000000001 /* TerminalLinkLocationAndDockTests.swift in Sources */,
 				859100000000000000000001 /* TerminalLinkOpenCoordinatorTests.swift in Sources */,
 				C0DE1A6E0000000000000001 /* TerminalLocalImageTransferFileLifetimeTests.swift in Sources */,
