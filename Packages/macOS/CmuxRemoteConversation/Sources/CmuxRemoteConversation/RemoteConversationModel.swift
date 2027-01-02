@@ -84,9 +84,7 @@ final class RemoteConversationModel {
         do {
             let key = try await currentKey()
             let page = try await client.conversation(key: key)
-            apply(page)
-            status = .live
-            lastUpdate = Date().timeIntervalSince1970
+            applyPolled(page)
         } catch {
             handle(error)
         }
@@ -175,6 +173,13 @@ final class RemoteConversationModel {
         case .undecodable?: status = .unreachable("unexpected answer")
         case nil: status = .unreachable(error.localizedDescription)
         }
+    }
+
+    /// One successful poll.
+    func applyPolled(_ page: ConversationPage) {
+        apply(page)
+        status = .live
+        lastUpdate = Date().timeIntervalSince1970
     }
 
     private func apply(_ page: ConversationPage) {

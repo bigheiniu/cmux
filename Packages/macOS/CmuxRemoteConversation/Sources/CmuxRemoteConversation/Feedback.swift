@@ -56,11 +56,3 @@ extension ComposerPolicy {
         state == "working" && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
-
-/// Whether the pane showing the view is the focused one; set by the host so
-/// an inactive pane can dim.
-@MainActor @Observable
-public final class RemoteConversationFocus {
-    public var isActive: Bool
-    public init(isActive: Bool = true) { self.isActive = isActive }
-}

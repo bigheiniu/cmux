@@ -33,6 +33,8 @@ enum L {
     static var slashInTerminal: String { String(localized: "remoteConversation.composer.slash", defaultValue: "Slash commands run in the terminal.", bundle: .module) }
     static var pendingInTerminal: String { String(localized: "remoteConversation.composer.pending", defaultValue: "Claude is asking something: answer it in the terminal.", bundle: .module) }
     static var tooLong: String { String(localized: "remoteConversation.composer.tooLong", defaultValue: "Too long: messages are limited to 16 KB.", bundle: .module) }
+    static var textSmaller: String { String(localized: "remoteConversation.text.smaller", defaultValue: "Smaller text", bundle: .module) }
+    static var textLarger: String { String(localized: "remoteConversation.text.larger", defaultValue: "Larger text", bundle: .module) }
     static var stop: String { String(localized: "remoteConversation.composer.stop", defaultValue: "Stop Claude (Escape)", bundle: .module) }
     static var queued: String { String(localized: "remoteConversation.echo.queued", defaultValue: "Queued: Claude reads it after the current step", bundle: .module) }
     static func newMessages(_ n: Int) -> String { String(localized: "remoteConversation.newMessages", defaultValue: "\(n) new", bundle: .module) }

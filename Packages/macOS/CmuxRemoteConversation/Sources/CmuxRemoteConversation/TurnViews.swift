@@ -4,6 +4,8 @@ import SwiftUI
 struct TurnRow: View, Equatable {
     let turn: DisplayTurn
     let highlighted: Bool
+    /// Part of the value so a size change re-renders past `.equatable()`.
+    var scale: CGFloat = 1
 
     var body: some View {
         switch turn.kind {
@@ -41,7 +43,7 @@ struct TurnRow: View, Equatable {
             } icon: {
                 Image(systemName: "wrench.and.screwdriver").imageScale(.small)
             }
-            .font(.caption)
+            .conversationFont(.caption)
             .foregroundStyle(.tertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -56,7 +58,7 @@ struct BlockView: View {
         case .paragraph(let s):
             Text(s).fixedSize(horizontal: false, vertical: true)
         case .heading(let s):
-            Text(s).font(.headline).padding(.top, 4)
+            Text(s).conversationFont(.headline).padding(.top, 4)
         case .list(let ordered, let items):
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
@@ -72,7 +74,7 @@ struct BlockView: View {
         case .code(_, let text):
             ScrollView(.horizontal) {
                 Text(text)
-                    .font(.system(.callout, design: .monospaced))
+                    .conversationFont(.callout, design: .monospaced)
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(10)
             }
@@ -94,14 +96,14 @@ struct TableBlock: View {
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
             GridRow {
                 ForEach(0..<columns, id: \.self) { c in
-                    cell(header, c).font(.callout.weight(.semibold))
+                    cell(header, c).conversationFont(.callout, weight: .semibold)
                 }
             }
             Divider().gridCellUnsizedAxes(.horizontal)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 GridRow {
                     ForEach(0..<columns, id: \.self) { c in
-                        cell(row, c).font(.callout)
+                        cell(row, c).conversationFont(.callout)
                     }
                 }
             }

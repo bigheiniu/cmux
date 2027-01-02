@@ -12,10 +12,6 @@ final class TerminalConversationOverlayView: NSView {
     /// never sees the click, so the pane would not become the focused one.
     var onPointerDown: (@MainActor () -> Void)?
     private var mouseMonitor: Any?
-    /// Drives the dimming of an inactive pane: active while the window's
-    /// first responder sits inside this overlay.
-    private let focus = RemoteConversationFocus()
-    private var responderObservation: NSKeyValueObservation?
 
     init(target: TerminalConversationRequest.Target, onOpenTerminal: @escaping @MainActor () -> Void) {
         self.target = target
@@ -28,7 +24,6 @@ final class TerminalConversationOverlayView: NSView {
                 origin: target.origin,
                 sessionName: target.sessionName
             ),
-            focus: focus,
             onOpenTerminal: onOpenTerminal
         ))
         hosting.translatesAutoresizingMaskIntoConstraints = false
@@ -64,11 +59,7 @@ final class TerminalConversationOverlayView: NSView {
         super.viewDidMoveToWindow()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
-        responderObservation = nil
-        guard let window else { return }
-        responderObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] window, _ in
-            MainActor.assumeIsolated { self?.updateFocus(window.firstResponder) }
-        }
+        guard window != nil else { return }
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, let window = self.window, event.window === window, !self.isHiddenOrHasHiddenAncestor,
@@ -77,11 +68,6 @@ final class TerminalConversationOverlayView: NSView {
             }
             return event
         }
-    }
-
-    private func updateFocus(_ responder: NSResponder?) {
-        let active = (responder as? NSView).map { $0 === self || $0.isDescendant(of: self) } ?? false
-        if focus.isActive != active { focus.isActive = active }
     }
 }
 

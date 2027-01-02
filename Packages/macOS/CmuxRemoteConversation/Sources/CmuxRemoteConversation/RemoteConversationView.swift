@@ -9,25 +9,23 @@ import SwiftUI
 public struct RemoteConversationView: View {
     private let target: RemoteConversationTarget
     private let onOpenTerminal: @MainActor () -> Void
-    private let focus: RemoteConversationFocus?
     @State private var model: RemoteConversationModel
     @State private var newCount = 0
     @State private var currentMine: String?
     @State private var followBottom = true
     @FocusState private var focused: Bool
     @FocusState private var composerFocused: Bool
-    @State private var draft = ""
-    @State private var lastSubmitted: ComposerPolicy.Submitted?
+    /// Keys typed in the transcript, handed to the message box.
+    @State private var typedAhead = ""
+    @State private var fontScale: CGFloat = 1
 
     private static let bottomID = "remoteConversation.bottom"
 
     public init(
         target: RemoteConversationTarget,
-        focus: RemoteConversationFocus? = nil,
         onOpenTerminal: @escaping @MainActor () -> Void
     ) {
         self.target = target
-        self.focus = focus
         self.onOpenTerminal = onOpenTerminal
         _model = State(initialValue: RemoteConversationModel(target: target))
     }
@@ -59,7 +57,7 @@ public struct RemoteConversationView: View {
                         }
                         offlineBanner
                         ForEach(model.turns) { turn in
-                            TurnRow(turn: turn, highlighted: turn.id == currentMine).equatable().id(turn.id)
+                            TurnRow(turn: turn, highlighted: turn.id == currentMine, scale: fontScale).equatable().id(turn.id)
                         }
                         ForEach(model.echoes) { echo in
                             EchoRow(echo: echo)
@@ -85,8 +83,10 @@ public struct RemoteConversationView: View {
                     }
                     .padding(.horizontal, 24)
                     .padding(.vertical, 18)
-                    .frame(maxWidth: 860)
+                    .frame(maxWidth: 860 * max(1, fontScale))
                     .frame(maxWidth: .infinity)
+                    .conversationFont(.body)
+                    .environment(\.conversationFontScale, fontScale)
                 }
                 .focusable()
                 .focusEffectDisabled()
@@ -99,7 +99,7 @@ public struct RemoteConversationView: View {
                 .onKeyPress(characters: .alphanumerics, phases: .down) { press in
                     // Typing in the transcript starts a message.
                     guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
-                    draft += press.characters
+                    typedAhead += press.characters
                     composerFocused = true
                     return .handled
                 }
@@ -139,11 +139,20 @@ public struct RemoteConversationView: View {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) }
                 }
             }
-            composer
+            ComposerBar(
+                model: model,
+                typedAhead: $typedAhead,
+                focused: $composerFocused,
+                onOpenTerminal: onOpenTerminal,
+                onJump: { jumpRequest = $0 },
+                onSent: {
+                    followBottom = true
+                    currentMine = nil
+                }
+            )
+            .id("\(target.baseURL.absoluteString)|\(target.sessionName)")
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .opacity(focus?.isActive == false ? 0.6 : 1)
-        .animation(.easeOut(duration: 0.15), value: focus?.isActive)
         .environment(\.openURL, OpenURLAction { url in
             guard LinkPolicy.allows(url) else { return .discarded }
             NSWorkspace.shared.open(url)
@@ -153,7 +162,8 @@ public struct RemoteConversationView: View {
             model.reset(target)
             currentMine = nil
             followBottom = true
-            draft = ""
+            typedAhead = ""
+            fontScale = FontScale.sanitized(UserDefaults.standard.double(forKey: FontScale.defaultsKey(session: target.sessionName)))
             composerFocused = true
             await model.run()
         }
@@ -199,115 +209,9 @@ public struct RemoteConversationView: View {
         }
     }
 
-    private var composerCheck: ComposerPolicy.Check {
-        ComposerPolicy.check(draft, pending: model.state == "waiting" && model.hasPending)
-    }
-
-    private var composer: some View {
-        let check = composerCheck
-        let canSend = isSendable(check) && model.sendState != .sending
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(L.messagePlaceholder, text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .lineLimit(1...10)
-                    .focused($composerFocused)
-                    .onSubmit { submit() }
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                        guard press.modifiers.contains(.option) else { return .ignored }
-                        jumpRequest = press.key == .upArrow ? .up : .down
-                        return .handled
-                    }
-                    .padding(.vertical, 6)
-                if ComposerPolicy.showsStop(state: model.state, draft: draft) {
-                    Button { Task { await model.stop() } } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 24))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(Color.primary.opacity(0.75))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L.stop)
-                    .accessibilityLabel(L.stop)
-                } else {
-                    Button { submit() } label: {
-                        Image(systemName: model.sendState == .sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
-                            .font(.system(size: 24))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!canSend)
-                    .help(L.send)
-                    .accessibilityLabel(L.send)
-                }
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 6)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .shadow(color: .black.opacity(0.08), radius: 6, y: 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(composerFocused ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.10))
-            )
-            switch check {
-            case .needsTerminal(.slashCommand):
-                hint(L.slashInTerminal, terminal: true)
-            case .needsTerminal(.pendingPrompt):
-                hint(L.pendingInTerminal, terminal: true)
-            case .tooLong:
-                hint(L.tooLong, terminal: false)
-            case .send, .empty:
-                EmptyView()
-            }
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 6)
-        .padding(.bottom, 14)
-        .frame(maxWidth: 860)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func hint(_ text: String, terminal: Bool) -> some View {
-        HStack(spacing: 8) {
-            Text(text).font(.caption).foregroundStyle(.secondary)
-            if terminal {
-                Button(L.openTerminal) { onOpenTerminal() }.buttonStyle(.link).font(.caption)
-            }
-        }
-    }
-
-    private func isSendable(_ check: ComposerPolicy.Check) -> Bool {
-        if case .send = check { return true }
-        return false
-    }
-
-    private func submit() {
-        guard case .send(let text) = composerCheck, model.sendState != .sending else { return }
-        let now = Date().timeIntervalSince1970
-        guard !ComposerPolicy.isRepeat(text, last: lastSubmitted, now: now) else {
-            draft = ""
-            return
-        }
-        lastSubmitted = .init(text: text, at: now)
-        let sent = draft
-        draft = ""
-        // AppKit's field editor (and an input method committing its text) can
-        // write the old text back after Return; clear again once it settles.
-        DispatchQueue.main.async { if draft == sent { draft = "" } }
-        followBottom = true
-        currentMine = nil
-        Task {
-            let keep = await model.sendMessage(text)
-            if keep, draft.isEmpty { draft = sent }
-            composerFocused = true
-        }
+    private func setFontScale(_ scale: CGFloat) {
+        fontScale = scale
+        UserDefaults.standard.set(Double(scale), forKey: FontScale.defaultsKey(session: target.sessionName))
     }
 
     private var header: some View {
@@ -342,6 +246,19 @@ public struct RemoteConversationView: View {
                 Image(systemName: "arrow.down.to.line")
             }
             .help(L.latest)
+            Divider().frame(height: 16)
+            Button { setFontScale(FontScale.smaller(than: fontScale)) } label: {
+                Image(systemName: "textformat.size.smaller")
+            }
+            .disabled(fontScale <= FontScale.steps[0])
+            .help(L.textSmaller)
+            .accessibilityLabel(L.textSmaller)
+            Button { setFontScale(FontScale.larger(than: fontScale)) } label: {
+                Image(systemName: "textformat.size.larger")
+            }
+            .disabled(fontScale >= FontScale.steps[FontScale.steps.count - 1])
+            .help(L.textLarger)
+            .accessibilityLabel(L.textLarger)
             Divider().frame(height: 16)
             Button { onOpenTerminal() } label: {
                 Label(L.terminal, systemImage: "apple.terminal")
